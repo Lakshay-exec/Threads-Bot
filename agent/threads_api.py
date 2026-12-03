@@ -79,32 +79,47 @@ def auto_refresh_token(state: dict) -> bool:
         return False
 
 
-def publish_post(text: str, state: dict) -> dict:
+def publish_post(text: str, state: dict, image_url: str | None = None) -> dict:
     """
-    Publishes a new top-level text post to Threads via Meta's 2-step container workflow:
-    1. POST /{user_id}/threads (media_type="TEXT")
+    Publishes a new top-level post to Threads via Meta's 2-step container workflow:
+    1. POST /{user_id}/threads (media_type="IMAGE" when image_url is provided, else "TEXT")
     2. Wait 30 seconds for Meta processing
     3. POST /{user_id}/threads_publish
     """
     user_id = get_user_id()
     token = get_token(state)
 
-    # Step 1: Create media container
     create_url = f"{BASE_URL}/{user_id}/threads"
-    create_payload = {
-        "media_type": "TEXT",
-        "text": text,
-        "access_token": token,
-    }
+    creation_id = None
 
-    logger.info("Creating Threads post container...")
-    create_res = requests.post(create_url, data=create_payload, timeout=30)
-    create_res.raise_for_status()
-    create_data = create_res.json()
-    creation_id = create_data.get("id")
+    if image_url:
+        logger.info("Creating Threads IMAGE container with image: %s", image_url)
+        image_payload = {
+            "media_type": "IMAGE",
+            "image_url": image_url,
+            "text": text,
+            "access_token": token,
+        }
+        try:
+            img_res = requests.post(create_url, data=image_payload, timeout=30)
+            img_res.raise_for_status()
+            creation_id = img_res.json().get("id")
+        except requests.exceptions.RequestException as e:
+            logger.warning("Threads IMAGE container creation failed (%s). Falling back to TEXT post.", e)
 
     if not creation_id:
-        raise RuntimeError(f"Threads API did not return container ID: {create_res.text}")
+        logger.info("Creating Threads TEXT post container...")
+        create_payload = {
+            "media_type": "TEXT",
+            "text": text,
+            "access_token": token,
+        }
+        create_res = requests.post(create_url, data=create_payload, timeout=30)
+        create_res.raise_for_status()
+        creation_id = create_res.json().get("id")
+
+    if not creation_id:
+        raise RuntimeError("Threads API did not return container ID.")
 
     logger.info("Container %s created. Waiting 30s for Meta processing...", creation_id)
     time.sleep(30)

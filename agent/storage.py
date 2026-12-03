@@ -14,6 +14,31 @@ DEFAULT_CONFIG = {
     "persona": "A 20-something competitive gamer and anime enthusiast.",
     "custom_instructions": "Keep it authentic, punchy, and engaging.",
     "post_styles": ["VIRAL_QUESTION", "HOT_TAKE", "RELATABLE_MOMENT", "UNPOPULAR_OPINION"],
+    "trending_keywords": [
+        "valorant patch",
+        "valorant meta",
+        "psychological anime",
+        "anime seasonal review",
+        "game awards 2026",
+        "gaming setup",
+        "tactical shooter",
+    ],
+    "gaming_update_keywords": [
+        "valorant",
+        "patch",
+        "buff",
+        "nerf",
+        "update",
+        "riot",
+        "esports",
+        "cs2",
+        "gta",
+        "fortnite",
+        "fps",
+        "anime",
+        "steam",
+    ],
+    "prefer_gaming_updates": True,
     "auto_reply_enabled": True,
     "max_threads_to_scan": 3,
     "gemini_model": "gemini-3-flash-preview",
@@ -21,6 +46,7 @@ DEFAULT_CONFIG = {
 
 DEFAULT_STATE = {
     "replied_comment_ids": [],
+    "posted_news_urls": [],
     "last_post_id": None,
 }
 

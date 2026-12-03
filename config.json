@@ -8,6 +8,31 @@
     "RELATABLE_MOMENT",
     "UNPOPULAR_OPINION"
   ],
+  "trending_keywords": [
+    "valorant patch",
+    "valorant meta",
+    "psychological anime",
+    "anime seasonal review",
+    "game awards 2026",
+    "gaming setup",
+    "tactical shooter"
+  ],
+  "gaming_update_keywords": [
+    "valorant",
+    "patch",
+    "buff",
+    "nerf",
+    "update",
+    "riot",
+    "esports",
+    "cs2",
+    "gta",
+    "fortnite",
+    "fps",
+    "anime",
+    "steam"
+  ],
+  "prefer_gaming_updates": true,
   "auto_reply_enabled": true,
   "max_threads_to_scan": 3,
   "gemini_model": "gemini-3-flash-preview"

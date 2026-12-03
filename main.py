@@ -1,8 +1,8 @@
 """
 main.py
 Main entrypoint for the Meta Threads AI Agent.
-Orchestrates configuration, token refresh, post generation/publishing,
-smart reply engagement, and persistent state management.
+Orchestrates configuration, token refresh, live trend & gaming-news research,
+post generation/publishing (text + image), smart reply engagement, and persistent state.
 """
 import logging
 import os
@@ -15,7 +15,7 @@ try:
 except ImportError:
     pass
 
-from agent.brain import generate_post, generate_reply
+from agent.brain import generate_gaming_update_post, generate_post, generate_reply
 from agent.storage import load_config, load_state, save_state
 from agent.threads_api import (
     auto_refresh_token,
@@ -24,6 +24,7 @@ from agent.threads_api import (
     publish_post,
     publish_reply,
 )
+from agent.trending import fetch_gaming_updates
 
 logging.basicConfig(
     level=logging.INFO,
@@ -72,27 +73,61 @@ def main():
     except Exception as e:
         logger.error("Token refresh check failed: %s", e)
 
-    # 4. Generate and Publish Post
+    # 4. Generate and Publish Post (live gaming news w/ image, or live-researched text thought)
     logger.info("--- Step 2: Content Creation & Publishing ---")
+    post_failed = False
     try:
-        post_text = generate_post(config)
-        logger.info("Generated post draft:\n%s", post_text)
-        result = publish_post(post_text, state)
+        posted_urls = state.get("posted_news_urls", [])
+        selected_update = None
+
+        if config.get("prefer_gaming_updates", True):
+            updates = fetch_gaming_updates(
+                seen_urls=set(posted_urls),
+                preferred_keywords=config.get("gaming_update_keywords"),
+                require_image=True,
+            )
+            if updates:
+                selected_update = updates[0]
+
+        if selected_update:
+            logger.info(
+                "Selected gaming update [%s]: %s",
+                selected_update.get("source"),
+                selected_update.get("title"),
+            )
+            post_text = generate_gaming_update_post(config, selected_update)
+            logger.info("Generated gaming update draft:\n%s", post_text)
+            result = publish_post(
+                post_text,
+                state,
+                image_url=selected_update.get("image_url"),
+            )
+            posted_urls.append(selected_update["url"])
+            state["posted_news_urls"] = posted_urls[-50:]
+        else:
+            post_text = generate_post(config)
+            logger.info("Generated post draft:\n%s", post_text)
+            result = publish_post(post_text, state)
+
         post_id = result.get("id")
         if post_id:
             state["last_post_id"] = post_id
             logger.info("Successfully published post to Threads! ID: %s", post_id)
+        else:
+            post_failed = True
+            logger.error("Publish endpoint succeeded without returning a post ID: %s", result)
     except Exception as e:
+        post_failed = True
         logger.error("Post generation/publishing failed: %s", e)
 
     # 5. Audience Engagement / Auto-Reply
     logger.info("--- Step 3: Audience Engagement & Auto-Reply ---")
+    processed_count = 0
     if config.get("auto_reply_enabled", True):
         try:
             max_threads = config.get("max_threads_to_scan", 3)
             recent_threads = get_recent_threads(state, limit=max_threads)
             replied_ids = set(state.get("replied_comment_ids", []))
-            processed_count = 0
 
             for thread in recent_threads:
                 thread_id = thread.get("id")
@@ -124,7 +159,6 @@ def main():
                         else:
                             logger.info("Skipped spam/irrelevant comment %s from @%s.", comment_id, author)
 
-                        # Record processed comment ID in state
                         state.setdefault("replied_comment_ids", []).append(comment_id)
                         replied_ids.add(comment_id)
                         processed_count += 1
@@ -145,6 +179,10 @@ def main():
         logger.info("State successfully updated and saved to state.json.")
     except Exception as e:
         logger.error("Failed to save state.json: %s", e)
+
+    if post_failed:
+        logger.error("=== Meta Threads AI Agent Run Failed (post could not be published) ===")
+        sys.exit(1)
 
     logger.info("=== Meta Threads AI Agent Run Completed ===")
 
