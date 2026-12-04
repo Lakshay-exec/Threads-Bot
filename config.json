@@ -33,6 +33,7 @@
     "steam"
   ],
   "prefer_gaming_updates": true,
+  "post_interval_hours": 3.75,
   "auto_reply_enabled": true,
   "max_threads_to_scan": 3,
   "gemini_model": "gemini-3-flash-preview"

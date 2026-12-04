@@ -79,6 +79,18 @@ def auto_refresh_token(state: dict) -> bool:
         return False
 
 
+def _raise_with_meta_error(response: requests.Response, action: str) -> None:
+    """Raises RuntimeError with Meta's JSON error message when a request fails."""
+    if response.ok:
+        return
+    try:
+        err_obj = response.json().get("error", {})
+        msg = err_obj.get("message") or response.text
+    except Exception:
+        msg = response.text
+    raise RuntimeError(f"{action} failed (HTTP {response.status_code}): {msg}")
+
+
 def publish_post(text: str, state: dict, image_url: str | None = None) -> dict:
     """
     Publishes a new top-level post to Threads via Meta's 2-step container workflow:
@@ -88,6 +100,10 @@ def publish_post(text: str, state: dict, image_url: str | None = None) -> dict:
     """
     user_id = get_user_id()
     token = get_token(state)
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Content-Type": "application/json",
+    }
 
     create_url = f"{BASE_URL}/{user_id}/threads"
     creation_id = None
@@ -98,24 +114,22 @@ def publish_post(text: str, state: dict, image_url: str | None = None) -> dict:
             "media_type": "IMAGE",
             "image_url": image_url,
             "text": text,
-            "access_token": token,
         }
         try:
-            img_res = requests.post(create_url, data=image_payload, timeout=30)
-            img_res.raise_for_status()
+            img_res = requests.post(create_url, headers=headers, json=image_payload, timeout=30)
+            _raise_with_meta_error(img_res, "Threads IMAGE container creation")
             creation_id = img_res.json().get("id")
-        except requests.exceptions.RequestException as e:
-            logger.warning("Threads IMAGE container creation failed (%s). Falling back to TEXT post.", e)
+        except Exception as e:
+            logger.warning("%s. Falling back to TEXT post.", e)
 
     if not creation_id:
         logger.info("Creating Threads TEXT post container...")
         create_payload = {
             "media_type": "TEXT",
             "text": text,
-            "access_token": token,
         }
-        create_res = requests.post(create_url, data=create_payload, timeout=30)
-        create_res.raise_for_status()
+        create_res = requests.post(create_url, headers=headers, json=create_payload, timeout=30)
+        _raise_with_meta_error(create_res, "Threads TEXT container creation")
         creation_id = create_res.json().get("id")
 
     if not creation_id:
@@ -126,14 +140,11 @@ def publish_post(text: str, state: dict, image_url: str | None = None) -> dict:
 
     # Step 2: Publish container
     pub_url = f"{BASE_URL}/{user_id}/threads_publish"
-    pub_payload = {
-        "creation_id": creation_id,
-        "access_token": token,
-    }
+    pub_payload = {"creation_id": creation_id}
 
     logger.info("Publishing container %s...", creation_id)
-    pub_res = requests.post(pub_url, data=pub_payload, timeout=30)
-    pub_res.raise_for_status()
+    pub_res = requests.post(pub_url, headers=headers, json=pub_payload, timeout=30)
+    _raise_with_meta_error(pub_res, "Threads post publish")
     pub_data = pub_res.json()
 
     logger.info("Successfully published thread post! Post ID: %s", pub_data.get("id"))
@@ -196,6 +207,10 @@ def publish_reply(reply_to_id: str, text: str, state: dict) -> dict:
     """
     user_id = get_user_id()
     token = get_token(state)
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Content-Type": "application/json",
+    }
 
     # Step 1: Create reply container
     create_url = f"{BASE_URL}/{user_id}/threads"
@@ -203,12 +218,11 @@ def publish_reply(reply_to_id: str, text: str, state: dict) -> dict:
         "media_type": "TEXT",
         "text": text,
         "reply_to_id": reply_to_id,
-        "access_token": token,
     }
 
     logger.info("Creating reply container targeting comment %s...", reply_to_id)
-    create_res = requests.post(create_url, data=create_payload, timeout=30)
-    create_res.raise_for_status()
+    create_res = requests.post(create_url, headers=headers, json=create_payload, timeout=30)
+    _raise_with_meta_error(create_res, "Threads reply container creation")
     creation_id = create_res.json().get("id")
 
     if not creation_id:
@@ -219,14 +233,11 @@ def publish_reply(reply_to_id: str, text: str, state: dict) -> dict:
 
     # Step 2: Publish reply
     pub_url = f"{BASE_URL}/{user_id}/threads_publish"
-    pub_payload = {
-        "creation_id": creation_id,
-        "access_token": token,
-    }
+    pub_payload = {"creation_id": creation_id}
 
     logger.info("Publishing reply container %s...", creation_id)
-    pub_res = requests.post(pub_url, data=pub_payload, timeout=30)
-    pub_res.raise_for_status()
+    pub_res = requests.post(pub_url, headers=headers, json=pub_payload, timeout=30)
+    _raise_with_meta_error(pub_res, "Threads reply publish")
     pub_data = pub_res.json()
 
     logger.info("Successfully published reply! Reply ID: %s", pub_data.get("id"))

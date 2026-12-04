@@ -39,6 +39,7 @@ DEFAULT_CONFIG = {
         "steam",
     ],
     "prefer_gaming_updates": True,
+    "post_interval_hours": 3.75,
     "auto_reply_enabled": True,
     "max_threads_to_scan": 3,
     "gemini_model": "gemini-3-flash-preview",
@@ -48,6 +49,7 @@ DEFAULT_STATE = {
     "replied_comment_ids": [],
     "posted_news_urls": [],
     "last_post_id": None,
+    "last_post_at": None,
 }
 
 

@@ -7,6 +7,7 @@ post generation/publishing (text + image), smart reply engagement, and persisten
 import logging
 import os
 import sys
+from datetime import datetime, timezone
 
 # Attempt to load local .env if available
 try:
@@ -52,6 +53,29 @@ def validate_environment(state: dict) -> bool:
     return True
 
 
+def _is_post_due(state: dict, config: dict) -> bool:
+    """Returns True if manual dispatch or >= post_interval_hours elapsed since last_post_at."""
+    if os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch":
+        return True
+    last_raw = state.get("last_post_at")
+    if not last_raw:
+        return True
+    try:
+        last_dt = datetime.fromisoformat(last_raw.replace("Z", "+00:00"))
+        elapsed_hours = (datetime.now(timezone.utc) - last_dt).total_seconds() / 3600.0
+        interval_hours = float(config.get("post_interval_hours", 3.75))
+        if elapsed_hours < interval_hours:
+            logger.info(
+                "Cooldown active: %.2fh elapsed since last post (interval %.2fh). Skipping new post.",
+                elapsed_hours,
+                interval_hours,
+            )
+            return False
+    except Exception as e:
+        logger.warning("Could not parse last_post_at '%s': %s. Proceeding to post.", last_raw, e)
+    return True
+
+
 def main():
     logger.info("=== Starting Meta Threads AI Agent ===")
 
@@ -76,49 +100,51 @@ def main():
     # 4. Generate and Publish Post (live gaming news w/ image, or live-researched text thought)
     logger.info("--- Step 2: Content Creation & Publishing ---")
     post_failed = False
-    try:
-        posted_urls = state.get("posted_news_urls", [])
-        selected_update = None
+    if _is_post_due(state, config):
+        try:
+            posted_urls = state.get("posted_news_urls", [])
+            selected_update = None
 
-        if config.get("prefer_gaming_updates", True):
-            updates = fetch_gaming_updates(
-                seen_urls=set(posted_urls),
-                preferred_keywords=config.get("gaming_update_keywords"),
-                require_image=True,
-            )
-            if updates:
-                selected_update = updates[0]
+            if config.get("prefer_gaming_updates", True):
+                updates = fetch_gaming_updates(
+                    seen_urls=set(posted_urls),
+                    preferred_keywords=config.get("gaming_update_keywords"),
+                    require_image=True,
+                )
+                if updates:
+                    selected_update = updates[0]
 
-        if selected_update:
-            logger.info(
-                "Selected gaming update [%s]: %s",
-                selected_update.get("source"),
-                selected_update.get("title"),
-            )
-            post_text = generate_gaming_update_post(config, selected_update)
-            logger.info("Generated gaming update draft:\n%s", post_text)
-            result = publish_post(
-                post_text,
-                state,
-                image_url=selected_update.get("image_url"),
-            )
-            posted_urls.append(selected_update["url"])
-            state["posted_news_urls"] = posted_urls[-50:]
-        else:
-            post_text = generate_post(config)
-            logger.info("Generated post draft:\n%s", post_text)
-            result = publish_post(post_text, state)
+            if selected_update:
+                logger.info(
+                    "Selected gaming update [%s]: %s",
+                    selected_update.get("source"),
+                    selected_update.get("title"),
+                )
+                post_text = generate_gaming_update_post(config, selected_update)
+                logger.info("Generated gaming update draft:\n%s", post_text)
+                result = publish_post(
+                    post_text,
+                    state,
+                    image_url=selected_update.get("image_url"),
+                )
+                posted_urls.append(selected_update["url"])
+                state["posted_news_urls"] = posted_urls[-50:]
+            else:
+                post_text = generate_post(config)
+                logger.info("Generated post draft:\n%s", post_text)
+                result = publish_post(post_text, state)
 
-        post_id = result.get("id")
-        if post_id:
-            state["last_post_id"] = post_id
-            logger.info("Successfully published post to Threads! ID: %s", post_id)
-        else:
+            post_id = result.get("id")
+            if post_id:
+                state["last_post_id"] = post_id
+                state["last_post_at"] = datetime.now(timezone.utc).isoformat()
+                logger.info("Successfully published post to Threads! ID: %s", post_id)
+            else:
+                post_failed = True
+                logger.error("Publish endpoint succeeded without returning a post ID: %s", result)
+        except Exception as e:
             post_failed = True
-            logger.error("Publish endpoint succeeded without returning a post ID: %s", result)
-    except Exception as e:
-        post_failed = True
-        logger.error("Post generation/publishing failed: %s", e)
+            logger.error("Post generation/publishing failed: %s", e)
 
     # 5. Audience Engagement / Auto-Reply
     logger.info("--- Step 3: Audience Engagement & Auto-Reply ---")
