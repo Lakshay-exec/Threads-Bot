@@ -54,8 +54,9 @@ def validate_environment(state: dict) -> bool:
 
 
 def _is_post_due(state: dict, config: dict) -> bool:
-    """Returns True if manual dispatch or >= post_interval_hours elapsed since last_post_at."""
-    if os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch":
+    """Returns True if manual dispatch (without respect_cooldown) or >= post_interval_hours elapsed."""
+    respect_cooldown = os.environ.get("RESPECT_COOLDOWN", "false").lower() == "true"
+    if os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch" and not respect_cooldown:
         return True
     last_raw = state.get("last_post_at")
     if not last_raw:
