@@ -179,15 +179,19 @@ def main():
                             config=config,
                         )
 
-                        if reply_draft:
+                        if reply_draft == "":
+                            logger.info("Skipped spam/irrelevant comment %s from @%s.", comment_id, author)
+                            state.setdefault("replied_comment_ids", []).append(comment_id)
+                            replied_ids.add(comment_id)
+                            processed_count += 1
+                        elif reply_draft:
                             logger.info("Posting reply to @%s: '%s'", author, reply_draft)
                             publish_reply(reply_to_id=comment_id, text=reply_draft, state=state)
+                            state.setdefault("replied_comment_ids", []).append(comment_id)
+                            replied_ids.add(comment_id)
+                            processed_count += 1
                         else:
-                            logger.info("Skipped spam/irrelevant comment %s from @%s.", comment_id, author)
-
-                        state.setdefault("replied_comment_ids", []).append(comment_id)
-                        replied_ids.add(comment_id)
-                        processed_count += 1
+                            logger.warning("Leaving comment %s from @%s unrecorded due to AI evaluation failure.", comment_id, author)
 
                     except Exception as reply_err:
                         logger.error("Failed to handle reply for comment %s: %s", comment_id, reply_err)

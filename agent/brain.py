@@ -81,7 +81,7 @@ def _run_post_generation(prompt: str, config: dict, label: str, max_len: int = 2
     primary_model = config.get("gemini_model", "gemini-3-flash-preview")
 
     models_to_try = [primary_model]
-    for fallback in ["gemini-3-flash-preview", "gemini-3.1-flash-lite"]:
+    for fallback in ["gemini-3-flash-preview", "gemini-3.1-flash-lite", "gemini-2.5-flash", "gemini-2.5-flash-lite"]:
         if fallback not in models_to_try:
             models_to_try.append(fallback)
 
@@ -253,7 +253,7 @@ Decision Task:
 """
 
     models_to_try = [primary_model]
-    for fallback in ["gemini-3-flash-preview", "gemini-3.1-flash-lite"]:
+    for fallback in ["gemini-3-flash-preview", "gemini-3.1-flash-lite", "gemini-2.5-flash", "gemini-2.5-flash-lite"]:
         if fallback not in models_to_try:
             models_to_try.append(fallback)
 
@@ -275,7 +275,7 @@ Decision Task:
 
             if cleaned.upper() == "SKIP" or cleaned.upper().startswith("SKIP"):
                 logger.info("Comment by @%s flagged as SKIP (spam/irrelevant/promo).", author)
-                return None
+                return ""
 
             words = cleaned.split()
             if len(words) > 15:
@@ -287,5 +287,5 @@ Decision Task:
         except Exception as e:
             logger.warning("Error evaluating reply with model %s: %s", model_name, e)
 
-    logger.error("Failed to evaluate reply after retries. Skipping.")
+    logger.error("Failed to evaluate reply after retries; leaving comment unprocessed for next scan.")
     return None
