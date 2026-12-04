@@ -78,10 +78,10 @@ def _get_genai_client() -> genai.Client:
 def _run_post_generation(prompt: str, config: dict, label: str, max_len: int = 220) -> str:
     """Shared Gemini generation + validation loop for Threads posts."""
     client = _get_genai_client()
-    primary_model = config.get("gemini_model", "gemini-3-flash-preview")
+    primary_model = config.get("gemini_model", "gemini-3.5-flash-lite")
 
     models_to_try = [primary_model]
-    for fallback in ["gemini-3-flash-preview", "gemini-3.1-flash-lite", "gemini-2.5-flash", "gemini-2.5-flash-lite"]:
+    for fallback in ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3-flash-preview"]:
         if fallback not in models_to_try:
             models_to_try.append(fallback)
 
@@ -222,7 +222,7 @@ def generate_reply(post_text: str, author: str, comment_text: str, config: dict)
     otherwise drafts a casual 1-sentence peer-to-peer reply with emojis.
     """
     client = _get_genai_client()
-    primary_model = config.get("gemini_model", "gemini-3-flash-preview")
+    primary_model = config.get("gemini_model", "gemini-3.5-flash-lite")
     persona = config.get("persona", "A witty 20-something competitive gamer and anime enthusiast.")
     custom_instructions = config.get("custom_instructions", "Keep it short, witty, and engaging with 1-2 emojis.")
 
@@ -253,7 +253,7 @@ Decision Task:
 """
 
     models_to_try = [primary_model]
-    for fallback in ["gemini-3-flash-preview", "gemini-3.1-flash-lite", "gemini-2.5-flash", "gemini-2.5-flash-lite"]:
+    for fallback in ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3-flash-preview"]:
         if fallback not in models_to_try:
             models_to_try.append(fallback)
 
