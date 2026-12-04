@@ -71,7 +71,7 @@ def _is_valid_complete_post(text: str, max_len: int = 220) -> bool:
 def _get_genai_client() -> genai.Client:
     return genai.Client(
         api_key=os.environ["GEMINI_API_KEY"],
-        http_options=types.HttpOptions(api_version="v1beta", timeout=15000),
+        http_options=types.HttpOptions(api_version="v1beta", timeout=25000),
     )
 
 
