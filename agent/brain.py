@@ -123,7 +123,7 @@ def _run_post_generation(prompt: str, config: dict, label: str, max_len: int = 2
     raise RuntimeError(f"Failed to generate valid {label} across all available Gemini models.")
 
 
-def generate_post(config: dict) -> str:
+def generate_post(config: dict, insights_context: str = "") -> str:
     """
     Generates a genuine, short, punchy Threads post (1-2 lines) informed by live
     gaming/anime trend research.
@@ -156,6 +156,7 @@ Account Persona:
 Niche:
 {niche}
 {trending_context}
+{f"PERFORMANCE INSIGHTS:{chr(10)}{insights_context}{chr(10)}" if insights_context else ""}
 Post Style:
 [{selected_style}] {style_desc}
 
@@ -183,7 +184,7 @@ Strict Generation Rules:
     return _run_post_generation(prompt, config, f"post ({selected_style})", max_len=170)
 
 
-def generate_gaming_update_post(config: dict, update_item: dict) -> str:
+def generate_gaming_update_post(config: dict, update_item: dict, insights_context: str = "") -> str:
     """
     Generates a sharp, punchy Threads caption reacting to a live gaming update
     to pair with its attached image.
@@ -201,7 +202,7 @@ Account Persona:
 
 User Guidelines:
 {custom_instructions}
-
+{f"{chr(10)}PERFORMANCE INSIGHTS:{chr(10)}{insights_context}{chr(10)}" if insights_context else ""}
 Gaming Update ({source}):
 - Headline: {title}
 - Summary: {summary}

@@ -22,6 +22,7 @@ from agent.threads_api import (
     auto_refresh_token,
     get_recent_threads,
     get_replies,
+    get_top_performing_summary,
     publish_post,
     publish_reply,
 )
@@ -115,13 +116,19 @@ def main():
                 if updates:
                     selected_update = updates[0]
 
+            insights_context = ""
+            try:
+                insights_context = get_top_performing_summary(state, limit=12)
+            except Exception as e:
+                logger.warning("Could not build insights summary: %s", e)
+
             if selected_update:
                 logger.info(
                     "Selected gaming update [%s]: %s",
                     selected_update.get("source"),
                     selected_update.get("title"),
                 )
-                post_text = generate_gaming_update_post(config, selected_update)
+                post_text = generate_gaming_update_post(config, selected_update, insights_context=insights_context)
                 logger.info("Generated gaming update draft:\n%s", post_text)
                 result = publish_post(
                     post_text,
@@ -131,7 +138,7 @@ def main():
                 posted_urls.append(selected_update["url"])
                 state["posted_news_urls"] = posted_urls[-50:]
             else:
-                post_text = generate_post(config)
+                post_text = generate_post(config, insights_context=insights_context)
                 logger.info("Generated post draft:\n%s", post_text)
                 result = publish_post(post_text, state)
 

@@ -198,6 +198,76 @@ def get_replies(thread_id: str, state: dict) -> list[dict]:
         return []
 
 
+def get_post_insights(thread_id: str, state: dict) -> dict:
+    """
+    Fetches engagement insights (views, likes, replies, reposts, quotes) for a Threads post.
+    Returns {} safely if insights are unavailable or permission is not granted.
+    """
+    token = get_token(state)
+    url = f"{BASE_URL}/{thread_id}/insights"
+    params = {
+        "metric": "views,likes,replies,reposts,quotes",
+        "access_token": token,
+    }
+    try:
+        res = requests.get(url, params=params, timeout=15)
+        if not res.ok:
+            return {}
+        metrics = {}
+        for item in res.json().get("data", []):
+            name = item.get("name")
+            vals = item.get("values") or []
+            if name and vals:
+                metrics[name] = int(vals[0].get("value", 0) or 0)
+        return metrics
+    except Exception:
+        return {}
+
+
+def get_top_performing_summary(state: dict, limit: int = 12) -> str:
+    """
+    Analyzes recent posts + insights to surface top-performing hooks/topics
+    and recent posts to avoid repeating.
+    """
+    posts = get_recent_threads(state, limit=limit)
+    if not posts:
+        return ""
+
+    scored = []
+    recent_texts = []
+    for post in posts:
+        pid = post.get("id")
+        text = (post.get("text") or "").strip().replace("\n", " ")
+        if not pid or not text:
+            continue
+        if len(recent_texts) < 4:
+            recent_texts.append(text[:130])
+        m = get_post_insights(pid, state)
+        views = m.get("views", 0)
+        likes = m.get("likes", 0)
+        replies = m.get("replies", 0)
+        reposts = m.get("reposts", 0) + m.get("quotes", 0)
+        score = views + likes * 15 + replies * 30 + reposts * 40
+        if score > 0:
+            scored.append((score, views, likes, replies, text[:130]))
+
+    lines = []
+    if scored:
+        scored.sort(key=lambda x: x[0], reverse=True)
+        lines.append("TOP PERFORMING RECENT POSTS (learn the winning hook/tone, do NOT copy verbatim):")
+        for _, views, likes, replies, snippet in scored[:3]:
+            lines.append(f'- "{snippet}" ({views} views, {likes} likes, {replies} replies)')
+    if recent_texts:
+        lines.append("RECENTLY POSTED (do NOT repeat these exact topics/angles):")
+        for snippet in recent_texts:
+            lines.append(f'- "{snippet}"')
+
+    summary = "\n".join(lines)
+    if summary:
+        logger.info("Built insights feedback summary (%d scored winners, %d recent posts).", len(scored), len(recent_texts))
+    return summary
+
+
 def publish_reply(reply_to_id: str, text: str, state: dict) -> dict:
     """
     Publishes a reply to an existing comment/thread using Meta's 2-step container workflow:
