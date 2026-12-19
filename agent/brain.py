@@ -210,8 +210,8 @@ Gaming Update ({source}):
 Task:
 Write a punchy 1-2 sentence casual Threads caption reacting to this news (an image is attached automatically).
 Rules:
-1. Summarize the core update cleanly in a real gamer's voice + add a quick take or ask a question to spark replies.
-2. Under 240 characters total. Keep it punchy, natural, lowercase-friendly, and non-robotic.
+1. Summarize the core update cleanly in a real gamer's voice + end with a sharp question or debate hook that makes people reply.
+2. Under 220 characters total. Keep it punchy, natural, lowercase-friendly, and non-robotic.
 3. Do NOT include any URLs, "link in bio", or "read more".
 4. Do NOT start with "Breaking:" or "News alert:".
 5. Include 1 or 2 natural emojis (e.g. 💀, 😭, 🔥, 👀). Max 1 hashtag or none.

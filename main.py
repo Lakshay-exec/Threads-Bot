@@ -107,14 +107,24 @@ def main():
             posted_urls = state.get("posted_news_urls", [])
             selected_update = None
 
-            if config.get("prefer_gaming_updates", True):
+            # Threads-Bot v2: Mix 50% viral text/question/hot-take posts with 50% high-signal gaming news
+            # and filter out low-engagement Roblox codes / tier-list / walkthrough filler.
+            import random
+            use_news_this_run = config.get("prefer_gaming_updates", True) and (random.random() < 0.5)
+            spam_terms = ("codes", "tier list", "walkthrough", "how to get", "roblox", "tycoon")
+
+            if use_news_this_run:
                 updates = fetch_gaming_updates(
                     seen_urls=set(posted_urls),
                     preferred_keywords=config.get("gaming_update_keywords"),
                     require_image=True,
                 )
-                if updates:
-                    selected_update = updates[0]
+                filtered = [
+                    u for u in (updates or [])
+                    if not any(term in (u.get("title") or "").lower() for term in spam_terms)
+                ]
+                if filtered:
+                    selected_update = filtered[0]
 
             insights_context = ""
             try:
