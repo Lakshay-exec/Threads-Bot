@@ -26,7 +26,7 @@ from agent.threads_api import (
     publish_post,
     publish_reply,
 )
-from agent.trending import fetch_gaming_updates
+from agent.trending import fetch_gaming_updates, fetch_google_trends, find_topic_image
 
 logging.basicConfig(
     level=logging.INFO,
@@ -107,24 +107,14 @@ def main():
             posted_urls = state.get("posted_news_urls", [])
             selected_update = None
 
-            # Threads-Bot v2: Mix 50% viral text/question/hot-take posts with 50% high-signal gaming news
-            # and filter out low-engagement Roblox codes / tier-list / walkthrough filler.
+            # Threads-Bot v3:
+            # 1. Guarantee 1 dedicated Avengers: Doomsday / Marvel post per UTC day with image
+            # 2. Mix hot topics (GTA VI, Dune Part 3, Christmas, New Year, Google Trends) + gaming news
+            # 3. Always attach a verified public image when available
             import random
-            use_news_this_run = config.get("prefer_gaming_updates", True) and (random.random() < 0.5)
+            today_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+            doomsday_due = state.get("last_doomsday_date") != today_utc
             spam_terms = ("codes", "tier list", "walkthrough", "how to get", "roblox", "tycoon")
-
-            if use_news_this_run:
-                updates = fetch_gaming_updates(
-                    seen_urls=set(posted_urls),
-                    preferred_keywords=config.get("gaming_update_keywords"),
-                    require_image=True,
-                )
-                filtered = [
-                    u for u in (updates or [])
-                    if not any(term in (u.get("title") or "").lower() for term in spam_terms)
-                ]
-                if filtered:
-                    selected_update = filtered[0]
 
             insights_context = ""
             try:
@@ -132,25 +122,59 @@ def main():
             except Exception as e:
                 logger.warning("Could not build insights summary: %s", e)
 
-            if selected_update:
-                logger.info(
-                    "Selected gaming update [%s]: %s",
-                    selected_update.get("source"),
-                    selected_update.get("title"),
-                )
-                post_text = generate_gaming_update_post(config, selected_update, insights_context=insights_context)
-                logger.info("Generated gaming update draft:\n%s", post_text)
-                result = publish_post(
-                    post_text,
-                    state,
-                    image_url=selected_update.get("image_url"),
-                )
-                posted_urls.append(selected_update["url"])
-                state["posted_news_urls"] = posted_urls[-50:]
+            if doomsday_due:
+                spotlight = config.get("daily_spotlight_topic", "Avengers: Doomsday & Marvel")
+                logger.info("Daily spotlight due (%s): %s", today_utc, spotlight)
+                post_text = generate_post(config, insights_context=insights_context, forced_topic=spotlight)
+                img_url = find_topic_image("Avengers Doomsday Marvel")
+                logger.info("Generated daily spotlight draft (image=%s):\n%s", bool(img_url), post_text)
+                result = publish_post(post_text, state, image_url=img_url)
+                if result.get("id"):
+                    state["last_doomsday_date"] = today_utc
             else:
-                post_text = generate_post(config, insights_context=insights_context)
-                logger.info("Generated post draft:\n%s", post_text)
-                result = publish_post(post_text, state)
+                use_news_this_run = config.get("prefer_gaming_updates", True) and (random.random() < 0.45)
+                if use_news_this_run:
+                    updates = fetch_gaming_updates(
+                        seen_urls=set(posted_urls),
+                        preferred_keywords=config.get("gaming_update_keywords"),
+                        require_image=True,
+                    )
+                    filtered = [
+                        u for u in (updates or [])
+                        if not any(term in (u.get("title") or "").lower() for term in spam_terms)
+                    ]
+                    if filtered:
+                        selected_update = filtered[0]
+
+                if selected_update:
+                    logger.info(
+                        "Selected update [%s]: %s",
+                        selected_update.get("source"),
+                        selected_update.get("title"),
+                    )
+                    post_text = generate_gaming_update_post(config, selected_update, insights_context=insights_context)
+                    logger.info("Generated update draft:\n%s", post_text)
+                    result = publish_post(
+                        post_text,
+                        state,
+                        image_url=selected_update.get("image_url"),
+                    )
+                    posted_urls.append(selected_update["url"])
+                    state["posted_news_urls"] = posted_urls[-50:]
+                else:
+                    hot_pool = list(config.get("hot_topics", ["GTA VI", "Dune Part 3", "Christmas", "New Year", "Valorant"]))
+                    try:
+                        gtrends = fetch_google_trends(("US", "IN"))
+                        for gt in gtrends[:4]:
+                            if gt.get("title"):
+                                hot_pool.append(gt["title"])
+                    except Exception:
+                        pass
+                    chosen_topic = random.choice(hot_pool)
+                    post_text = generate_post(config, insights_context=insights_context, forced_topic=chosen_topic)
+                    img_url = find_topic_image(chosen_topic)
+                    logger.info("Generated hot-topic draft [%s] (image=%s):\n%s", chosen_topic, bool(img_url), post_text)
+                    result = publish_post(post_text, state, image_url=img_url)
 
             post_id = result.get("id")
             if post_id:

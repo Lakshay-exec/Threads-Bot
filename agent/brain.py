@@ -123,7 +123,7 @@ def _run_post_generation(prompt: str, config: dict, label: str, max_len: int = 2
     raise RuntimeError(f"Failed to generate valid {label} across all available Gemini models.")
 
 
-def generate_post(config: dict, insights_context: str = "") -> str:
+def generate_post(config: dict, insights_context: str = "", forced_topic: str = "") -> str:
     """
     Generates a genuine, short, punchy Threads post (1-2 lines) informed by live
     gaming/anime trend research.
@@ -141,11 +141,13 @@ def generate_post(config: dict, insights_context: str = "") -> str:
 
     research_data = get_trending_research(config)
     trending_context = ""
+    if forced_topic:
+        trending_context += f"\nMANDATORY HOT TOPIC FOR THIS POST: {forced_topic}\n"
     if research_data.get("prompt_summary"):
-        trending_context = f"""
+        trending_context += f"""
 LIVE RESEARCH & CURRENT TRENDING TOPICS TODAY:
 {research_data['prompt_summary']}
-* Tip: When it fits naturally, react to or riff on one of these live trending topics for maximum reach.
+* Tip: Riff on the hot topic above for maximum reach and replies.
 """
 
     prompt = f"""You are posting a quick, authentic thought on Meta Threads from your phone.

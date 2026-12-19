@@ -10,6 +10,7 @@ import logging
 import random
 import re
 import urllib.parse
+import xml.etree.ElementTree as ET
 import requests
 
 logger = logging.getLogger(__name__)
@@ -152,13 +153,14 @@ def fetch_gaming_updates(
         "per_page": 10,
         "_fields": "id,date,title,link,jetpack_featured_media_url,excerpt",
     }))
-    candidates.extend(_fetch_beebom_posts({
-        "search": "valorant",
-        "orderby": "date",
-        "order": "desc",
-        "per_page": 4,
-        "_fields": "id,date,title,link,jetpack_featured_media_url,excerpt",
-    }))
+    for q in ("avengers doomsday", "gta 6", "dune part 3", "valorant"):
+        candidates.extend(_fetch_beebom_posts({
+            "search": q,
+            "orderby": "date",
+            "order": "desc",
+            "per_page": 3,
+            "_fields": "id,date,title,link,jetpack_featured_media_url,excerpt",
+        }))
     candidates.extend(_fetch_esports_net_posts())
 
     unique_candidates = []
@@ -208,38 +210,110 @@ def fetch_search_trends(queries: list[str]) -> list[str]:
     return list(dict.fromkeys(trends))
 
 
+def fetch_google_trends(geos: tuple[str, ...] = ("US", "IN")) -> list[dict]:
+    """Fetches real-time Google Trends daily viral topics and picture URLs via RSS."""
+    items = []
+    ht_ns = "{https://trends.google.com/trending/rss}"
+    for geo in geos:
+        try:
+            url = f"https://trends.google.com/trending/rss?geo={geo}"
+            res = requests.get(url, headers=HEADERS, timeout=10)
+            if not res.ok:
+                continue
+            root = ET.fromstring(res.text)
+            for item in root.findall("./channel/item")[:10]:
+                title = (item.findtext("title") or "").strip()
+                pic = (item.findtext(f"{ht_ns}picture") or "").strip()
+                if title:
+                    items.append({"title": title, "image_url": pic, "geo": geo})
+        except Exception as e:
+            logger.warning("Failed to fetch Google Trends RSS (%s): %s", geo, e)
+    return items
+
+
+def find_topic_image(query: str) -> str | None:
+    """Finds a verified public HTTPS image URL for a hot topic via Beebom or Wikipedia."""
+    if not query:
+        return None
+    # 1. Try Beebom WP search (often has crisp 1200x675 entertainment/gaming stills)
+    posts = _fetch_beebom_posts({
+        "search": query,
+        "orderby": "date",
+        "order": "desc",
+        "per_page": 3,
+        "_fields": "id,date,title,link,jetpack_featured_media_url,excerpt",
+    })
+    for post in posts:
+        img = post.get("image_url")
+        if img and _is_valid_public_image(img):
+            return img
+
+    # 2. Try Wikipedia search + pageimages thumbnail (reliable public Wikimedia URLs)
+    try:
+        api = "https://en.wikipedia.org/w/api.php"
+        params = {
+            "action": "query",
+            "generator": "search",
+            "gsrsearch": query,
+            "gsrlimit": 3,
+            "prop": "pageimages",
+            "piprop": "thumbnail",
+            "pithumbsize": 1000,
+            "format": "json",
+        }
+        res = requests.get(api, params=params, headers=HEADERS, timeout=10)
+        if res.ok:
+            pages = (res.json().get("query") or {}).get("pages") or {}
+            for page in pages.values():
+                src = (page.get("thumbnail") or {}).get("source", "")
+                if src and _is_valid_public_image(src):
+                    return src
+    except Exception as e:
+        logger.warning("Wikipedia image lookup failed for '%s': %s", query, e)
+    return None
+
+
 def get_trending_research(config: dict) -> dict:
     """
-    Research orchestrator for text-based Threads posts.
-    Combines niche Google search trends with live gaming headlines.
+    Research orchestrator for Threads posts.
+    Combines live Google Trends RSS, autocomplete search trends, and gaming/pop-culture headlines.
     """
     niche_keywords = config.get(
         "trending_keywords",
         [
-            "valorant patch",
+            "avengers doomsday",
+            "gta 6",
+            "dune part 3",
             "valorant meta",
-            "psychological anime",
-            "anime 2026",
-            "game awards 2026",
-            "gaming setup",
-            "fps games ranked",
+            "christmas gaming",
+            "new year 2027",
         ],
     )
 
+    google_trends = fetch_google_trends(("US", "IN"))
+    google_titles = [t["title"] for t in google_trends[:8]]
     search_trends = fetch_search_trends(niche_keywords)
     gaming_news = fetch_gaming_updates(require_image=False)
-    headlines = [item["title"] for item in gaming_news[:3]]
+    headlines = [item["title"] for item in gaming_news[:4]]
 
     highlights = []
+    if google_titles:
+        highlights.append(f"Live Google Trends right now: {', '.join(google_titles)}")
     if search_trends:
-        highlights.append(f"Searched by gamers/anime fans today: {', '.join(search_trends[:5])}")
+        highlights.append(f"Hot search queries: {', '.join(search_trends[:5])}")
     if headlines:
-        highlights.append(f"Latest gaming updates: {' | '.join(headlines)}")
+        highlights.append(f"Latest gaming/entertainment news: {' | '.join(headlines)}")
 
     prompt_summary = "\n".join(f"- {h}" for h in highlights)
-    logger.info("Researched %d search trends and %d gaming headlines.", len(search_trends), len(headlines))
+    logger.info(
+        "Researched %d Google Trends, %d search trends, and %d headlines.",
+        len(google_titles),
+        len(search_trends),
+        len(headlines),
+    )
 
     return {
+        "google_trends": google_trends,
         "search_trends": search_trends,
         "gaming_headlines": headlines,
         "prompt_summary": prompt_summary,
