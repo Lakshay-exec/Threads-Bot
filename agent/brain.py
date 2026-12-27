@@ -17,17 +17,17 @@ logger = logging.getLogger(__name__)
 
 STYLE_DESCRIPTIONS = {
     "VIRAL_QUESTION": (
-        "Ask a super short, interactive question or challenge that practically forces people in the comments "
-        "to reply (e.g. 'drop your rank and main agent...', 'tell me your favorite anime villain without saying their name...')."
+        "Ask a super short, fun, interactive question that invites fans to share their pick or story "
+        "(e.g. 'drop your rank and main agent...', 'which MCU villain actually had a point?')."
     ),
     "HOT_TAKE": (
-        "Drop a spicy, punchy 1-line controversial opinion about ranked teammates, agent meta, or anime storylines."
+        "Share a witty, playful, relatable 1-line take about gaming, anime, or movies that sparks friendly debate without sounding toxic or like rage-bait."
     ),
     "RELATABLE_MOMENT": (
-        "A hilarious, painful, or relatable 1-2 line observation about competitive gaming or anime grind that everyone relates to."
+        "A hilarious, painful, or relatable 1-2 line observation about competitive gaming, anime, or movie hype that everyone relates to."
     ),
     "UNPOPULAR_OPINION": (
-        "A sharp 'unpopular opinion:' take that challenges the community consensus in 1 or 2 quick sentences."
+        "A fun, lighthearted 'unpopular opinion:' take on a game, character, or movie that sparks friendly discussion without insulting fans."
     ),
 }
 
@@ -246,13 +246,13 @@ Context:
 - User @{author} commented: "{comment_text}"
 
 Decision Task:
-1. SPAM / SCAM / SELF-PROMO FILTER:
+1. SPAM / HATE / TROLL / SELF-PROMO FILTER:
    If the comment is spam, crypto/trading solicitation, bot follow-bait, adult promo,
-   or completely irrelevant self-advertisement, output ONLY: SKIP
+   hateful/toxic, insulting, mocking, or baiting an argument, output ONLY: SKIP
 
 2. CASUAL PEER REPLY:
-   If it is a real human comment:
-   - Draft a natural, witty 1-sentence peer-to-peer reply with 1 tasteful emoji (e.g. 💀, 🖤, 😭).
+   If it is a genuine, friendly, or funny human comment:
+   - Draft a natural, chill, friendly 1-sentence peer-to-peer reply with 1 tasteful emoji (e.g. 💀, 🖤, 😭, 🔥).
    - STRICT CONSTRAINT: Maximum 15 words total.
    - Do NOT include @mentions or greetings like "Hey @{author}".
    - Do NOT wrap in quotes.

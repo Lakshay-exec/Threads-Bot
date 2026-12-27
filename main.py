@@ -105,12 +105,15 @@ def main():
     if _is_post_due(state, config):
         try:
             posted_urls = state.get("posted_news_urls", [])
+            posted_images = state.get("posted_image_urls", [])
+            seen_images_set = set(posted_images)
             selected_update = None
+            used_image_url = None
 
-            # Threads-Bot v3:
-            # 1. Guarantee 1 dedicated Avengers: Doomsday / Marvel post per UTC day with image
+            # Threads-Bot v3.1:
+            # 1. Guarantee 1 dedicated Avengers: Doomsday / Marvel post per UTC day with a FRESH unseen image
             # 2. Mix hot topics (GTA VI, Dune Part 3, Christmas, New Year, Google Trends) + gaming news
-            # 3. Always attach a verified public image when available
+            # 3. Track posted_image_urls so the same picture is never reused
             import random
             today_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d")
             doomsday_due = state.get("last_doomsday_date") != today_utc
@@ -126,9 +129,20 @@ def main():
                 spotlight = config.get("daily_spotlight_topic", "Avengers: Doomsday & Marvel")
                 logger.info("Daily spotlight due (%s): %s", today_utc, spotlight)
                 post_text = generate_post(config, insights_context=insights_context, forced_topic=spotlight)
-                img_url = find_topic_image("Avengers Doomsday Marvel")
-                logger.info("Generated daily spotlight draft (image=%s):\n%s", bool(img_url), post_text)
-                result = publish_post(post_text, state, image_url=img_url)
+                marvel_queries = [
+                    "Avengers Doomsday",
+                    "Doctor Doom Marvel",
+                    "Robert Downey Jr Marvel",
+                    "Marvel Cinematic Universe",
+                    "Marvel Rivals",
+                ]
+                random.shuffle(marvel_queries)
+                for mq in marvel_queries:
+                    used_image_url = find_topic_image(mq, seen_images=seen_images_set)
+                    if used_image_url:
+                        break
+                logger.info("Generated daily spotlight draft (image=%s):\n%s", bool(used_image_url), post_text)
+                result = publish_post(post_text, state, image_url=used_image_url)
                 if result.get("id"):
                     state["last_doomsday_date"] = today_utc
             else:
@@ -142,6 +156,7 @@ def main():
                     filtered = [
                         u for u in (updates or [])
                         if not any(term in (u.get("title") or "").lower() for term in spam_terms)
+                        and u.get("image_url") not in seen_images_set
                     ]
                     if filtered:
                         selected_update = filtered[0]
@@ -153,11 +168,12 @@ def main():
                         selected_update.get("title"),
                     )
                     post_text = generate_gaming_update_post(config, selected_update, insights_context=insights_context)
+                    used_image_url = selected_update.get("image_url")
                     logger.info("Generated update draft:\n%s", post_text)
                     result = publish_post(
                         post_text,
                         state,
-                        image_url=selected_update.get("image_url"),
+                        image_url=used_image_url,
                     )
                     posted_urls.append(selected_update["url"])
                     state["posted_news_urls"] = posted_urls[-50:]
@@ -172,9 +188,13 @@ def main():
                         pass
                     chosen_topic = random.choice(hot_pool)
                     post_text = generate_post(config, insights_context=insights_context, forced_topic=chosen_topic)
-                    img_url = find_topic_image(chosen_topic)
-                    logger.info("Generated hot-topic draft [%s] (image=%s):\n%s", chosen_topic, bool(img_url), post_text)
-                    result = publish_post(post_text, state, image_url=img_url)
+                    used_image_url = find_topic_image(chosen_topic, seen_images=seen_images_set)
+                    logger.info("Generated hot-topic draft [%s] (image=%s):\n%s", chosen_topic, bool(used_image_url), post_text)
+                    result = publish_post(post_text, state, image_url=used_image_url)
+
+            if used_image_url and result.get("id"):
+                posted_images.append(used_image_url)
+                state["posted_image_urls"] = posted_images[-60:]
 
             post_id = result.get("id")
             if post_id:

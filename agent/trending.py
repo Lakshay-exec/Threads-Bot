@@ -231,22 +231,25 @@ def fetch_google_trends(geos: tuple[str, ...] = ("US", "IN")) -> list[dict]:
     return items
 
 
-def find_topic_image(query: str) -> str | None:
-    """Finds a verified public HTTPS image URL for a hot topic via Beebom or Wikipedia."""
+def find_topic_image(query: str, seen_images: set[str] | None = None) -> str | None:
+    """Finds a fresh, unseen verified public HTTPS image URL for a hot topic."""
     if not query:
         return None
-    # 1. Try Beebom WP search (often has crisp 1200x675 entertainment/gaming stills)
+    seen = seen_images or set()
+    candidates = []
+
+    # 1. Try Beebom WP search (fetch up to 10 so we don't repeat the same top image)
     posts = _fetch_beebom_posts({
         "search": query,
         "orderby": "date",
         "order": "desc",
-        "per_page": 3,
+        "per_page": 10,
         "_fields": "id,date,title,link,jetpack_featured_media_url,excerpt",
     })
     for post in posts:
         img = post.get("image_url")
-        if img and _is_valid_public_image(img):
-            return img
+        if img and img not in seen:
+            candidates.append(img)
 
     # 2. Try Wikipedia search + pageimages thumbnail (reliable public Wikimedia URLs)
     try:
@@ -255,7 +258,7 @@ def find_topic_image(query: str) -> str | None:
             "action": "query",
             "generator": "search",
             "gsrsearch": query,
-            "gsrlimit": 3,
+            "gsrlimit": 6,
             "prop": "pageimages",
             "piprop": "thumbnail",
             "pithumbsize": 1000,
@@ -266,10 +269,15 @@ def find_topic_image(query: str) -> str | None:
             pages = (res.json().get("query") or {}).get("pages") or {}
             for page in pages.values():
                 src = (page.get("thumbnail") or {}).get("source", "")
-                if src and _is_valid_public_image(src):
-                    return src
+                if src and src not in seen:
+                    candidates.append(src)
     except Exception as e:
         logger.warning("Wikipedia image lookup failed for '%s': %s", query, e)
+
+    random.shuffle(candidates)
+    for img in candidates:
+        if _is_valid_public_image(img):
+            return img
     return None
 
 
