@@ -103,7 +103,9 @@ def _blob_get_json(pathname: str) -> dict[str, Any] | None:
         exact = next((b for b in blobs if b.get("pathname") == pathname), None)
         if not exact or not exact.get("url"):
             return None
-        dl = requests.get(exact["url"], timeout=15)
+        dl = requests.get(exact["url"], headers=_blob_headers(), timeout=15)
+        if not dl.ok:
+            dl = requests.get(exact["url"], timeout=15)
         if not dl.ok:
             return None
         data = dl.json()
