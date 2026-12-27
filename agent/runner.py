@@ -30,8 +30,6 @@ def validate_environment(state: dict[str, Any]) -> list[str]:
     missing: list[str] = []
     if not os.environ.get("GEMINI_API_KEY"):
         missing.append("GEMINI_API_KEY")
-    if not os.environ.get("THREADS_USER_ID"):
-        missing.append("THREADS_USER_ID")
     if not (state.get("active_threads_token") or os.environ.get("THREADS_ACCESS_TOKEN")):
         missing.append("THREADS_ACCESS_TOKEN")
     return missing
@@ -83,6 +81,11 @@ def run_agent(force: bool = False, dry_run: bool = False) -> dict[str, Any]:
             summary["token_refreshed"] = auto_refresh_token(state)
         except Exception as exc:
             summary["errors"].append(f"token_refresh: {exc}")
+        try:
+            from agent.threads_api import resolve_user_id
+            summary["threads_user_id_resolved"] = bool(resolve_user_id(state))
+        except Exception as exc:
+            summary["errors"].append(f"user_id_resolve: {exc}")
 
     # Step 1: Content creation & publishing
     if is_post_due(state, config, force=force):

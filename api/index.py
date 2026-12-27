@@ -50,9 +50,10 @@ def health() -> dict[str, Any]:
         "paused": os.environ.get("AUTOPOST_PAUSED", "false").lower() in {"1", "true", "yes", "on"},
         "configured": bool(
             os.environ.get("GEMINI_API_KEY")
-            and os.environ.get("THREADS_USER_ID")
             and (state.get("active_threads_token") or os.environ.get("THREADS_ACCESS_TOKEN"))
         ),
+        "threads_user_id": os.environ.get("THREADS_USER_ID") or state.get("threads_user_id") or None,
+        "threads_username": state.get("threads_username") or None,
         "niche": cfg.get("niche"),
         "gemini_model": cfg.get("gemini_model"),
         "post_interval_hours": cfg.get("post_interval_hours"),

@@ -25,11 +25,33 @@ def get_token(state: dict[str, Any]) -> str:
     return token
 
 
-def get_user_id() -> str:
+def resolve_user_id(state: dict[str, Any] | None = None) -> str:
+    """Returns THREADS_USER_ID from env, cached state, or auto-resolves via GET /me."""
     user_id = os.environ.get("THREADS_USER_ID", "").strip()
-    if not user_id:
-        raise ValueError("Missing THREADS_USER_ID environment variable.")
-    return user_id
+    if user_id:
+        return user_id
+    if state and state.get("threads_user_id"):
+        return str(state["threads_user_id"]).strip()
+    token = get_token(state or {})
+    res = requests.get(
+        f"{BASE_URL}/me",
+        params={"fields": "id,username", "access_token": token},
+        timeout=20,
+    )
+    _raise_with_meta_error(res, "Threads /me user ID lookup")
+    resolved = str(res.json().get("id") or "").strip()
+    if not resolved:
+        raise ValueError("Could not auto-resolve THREADS_USER_ID from /me.")
+    if state is not None:
+        state["threads_user_id"] = resolved
+        if res.json().get("username"):
+            state["threads_username"] = str(res.json()["username"])
+    logger.info("Auto-resolved THREADS_USER_ID via /me.")
+    return resolved
+
+
+def get_user_id(state: dict[str, Any] | None = None) -> str:
+    return resolve_user_id(state)
 
 
 def auto_refresh_token(state: dict[str, Any]) -> bool:
@@ -66,7 +88,7 @@ def _raise_with_meta_error(response: requests.Response, action: str) -> None:
 
 
 def publish_post(text: str, state: dict[str, Any], image_url: str | None = None) -> dict[str, Any]:
-    user_id = get_user_id()
+    user_id = get_user_id(state)
     token = get_token(state)
     headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
     create_url = f"{BASE_URL}/{user_id}/threads"
@@ -111,7 +133,7 @@ def publish_post(text: str, state: dict[str, Any], image_url: str | None = None)
 
 
 def get_recent_threads(state: dict[str, Any], limit: int = 3) -> list[dict[str, Any]]:
-    user_id = get_user_id()
+    user_id = get_user_id(state)
     token = get_token(state)
     try:
         res = requests.get(
@@ -198,7 +220,7 @@ def get_top_performing_summary(state: dict[str, Any], limit: int = 12) -> str:
 
 
 def publish_reply(reply_to_id: str, text: str, state: dict[str, Any]) -> dict[str, Any]:
-    user_id = get_user_id()
+    user_id = get_user_id(state)
     token = get_token(state)
     headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
     create_res = requests.post(
