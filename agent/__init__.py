@@ -1,3 +1,1 @@
-"""
-Meta Threads AI Agent Package
-"""
+"""Generic, config-driven Meta Threads AI Agent package."""

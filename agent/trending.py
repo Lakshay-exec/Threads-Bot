@@ -1,9 +1,13 @@
 """
 agent/trending.py
-Real-time gaming & anime trend researcher for Meta Threads.
-Discovers live search queries and fetches fresh gaming updates/patch news
-with verified public image URLs for Threads image posts.
+100% config-driven trend & news researcher for Meta Threads.
+Zero hardcoded niches, websites, or topics — everything comes from config.json:
+- news_feeds: list of { "type": "wp_rest" | "rss", "name": "...", "url": "...", "params": {...} }
+- image_search_feeds: list of WordPress REST base URLs for topic image search
+- trending_keywords, update_keywords, spam_terms, google_trends_geos
 """
+from __future__ import annotations
+
 import html
 import json
 import logging
@@ -11,6 +15,8 @@ import random
 import re
 import urllib.parse
 import xml.etree.ElementTree as ET
+from typing import Any
+
 import requests
 
 logger = logging.getLogger(__name__)
@@ -21,25 +27,8 @@ USER_AGENT = (
 )
 HEADERS = {"User-Agent": USER_AGENT}
 
-DEFAULT_GAMING_PRIORITY_TERMS = [
-    "valorant",
-    "patch",
-    "buff",
-    "nerf",
-    "update",
-    "riot",
-    "esports",
-    "cs2",
-    "gta",
-    "fortnite",
-    "fps",
-    "anime",
-    "steam",
-]
-
 
 def _clean_html(raw: str) -> str:
-    """Strips HTML tags and decodes HTML entities into clean single-line text."""
     text = html.unescape(raw or "")
     text = re.sub(r"<[^>]+>", " ", text)
     text = re.sub(r"\s+", " ", text)
@@ -47,10 +36,8 @@ def _clean_html(raw: str) -> str:
 
 
 def _is_valid_public_image(image_url: str) -> bool:
-    """Verifies an image URL is reachable over HTTPS and returns an image content type."""
     if not image_url or not image_url.startswith("https://"):
         return False
-
     try:
         res = requests.head(image_url, headers=HEADERS, timeout=8, allow_redirects=True)
         if res.status_code == 405:
@@ -64,155 +51,172 @@ def _is_valid_public_image(image_url: str) -> bool:
 
 
 def _score_relevance(title: str, summary: str, keywords: list[str]) -> int:
-    """Scores how well a gaming news item matches the account's niche."""
     haystack = f"{title} {summary}".lower()
     score = 0
     for kw in keywords:
-        if kw.lower() in haystack:
-            score += 3 if kw.lower() in title.lower() else 1
+        k = kw.lower().strip()
+        if not k:
+            continue
+        if k in haystack:
+            score += 3 if k in title.lower() else 1
     return score
 
 
-def _fetch_beebom_posts(params: dict) -> list[dict]:
-    """Fetches gaming posts from Beebom's public WordPress REST API."""
-    url = "https://beebom.com/wp-json/wp/v2/posts"
-    items = []
+def _fetch_wp_rest_posts(url: str, name: str = "Feed", params: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
     try:
-        res = requests.get(url, params=params, headers=HEADERS, timeout=12)
+        res = requests.get(url, params=params or {"per_page": 10}, headers=HEADERS, timeout=12)
         res.raise_for_status()
         for post in res.json():
-            title = _clean_html(post.get("title", {}).get("rendered", ""))
-            summary = _clean_html(post.get("excerpt", {}).get("rendered", ""))
-            link = post.get("link", "").strip()
+            if not isinstance(post, dict):
+                continue
+            title = _clean_html((post.get("title") or {}).get("rendered", ""))
+            summary = _clean_html((post.get("excerpt") or {}).get("rendered", ""))
+            link = (post.get("link") or "").strip()
             img_url = (post.get("jetpack_featured_media_url") or "").strip()
+            if not img_url:
+                media = (post.get("_embedded") or {}).get("wp:featuredmedia") or []
+                if media and isinstance(media, list) and isinstance(media[0], dict):
+                    img_url = (media[0].get("source_url") or "").strip()
             if img_url and "?" in img_url:
                 img_url = img_url.split("?")[0]
-            if title and link and img_url:
+            if title and link:
                 items.append({
                     "title": title,
                     "summary": summary[:320],
                     "url": link,
                     "image_url": img_url,
                     "published_at": post.get("date", ""),
-                    "source": "Beebom",
+                    "source": name,
                 })
-    except Exception as e:
-        logger.warning("Failed to fetch Beebom gaming feed: %s", e)
+    except Exception as exc:
+        logger.warning("Failed to fetch WP REST feed '%s': %s", name, exc)
     return items
 
 
-def _fetch_esports_net_posts() -> list[dict]:
-    """Fetches competitive gaming/esports news with featured images from Esports.net."""
-    url = "https://www.esports.net/wp-json/wp/v2/posts"
-    params = {
-        "per_page": 8,
-        "_embed": "wp:featuredmedia",
-        "_fields": "id,date,title,link,excerpt,_embedded",
-    }
-    items = []
+def _fetch_rss_posts(url: str, name: str = "RSS", max_items: int = 12) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    media_ns = "{http://search.yahoo.com/mrss/}"
     try:
-        res = requests.get(url, params=params, headers=HEADERS, timeout=12)
+        res = requests.get(url, headers=HEADERS, timeout=12)
         res.raise_for_status()
-        for post in res.json():
-            title = _clean_html(post.get("title", {}).get("rendered", ""))
-            summary = _clean_html(post.get("excerpt", {}).get("rendered", ""))
-            link = post.get("link", "").strip()
-            media = post.get("_embedded", {}).get("wp:featuredmedia", [])
+        root = ET.fromstring(res.text)
+        for item in root.findall("./channel/item")[:max_items]:
+            title = _clean_html(item.findtext("title") or "")
+            summary = _clean_html(item.findtext("description") or "")
+            link = (item.findtext("link") or "").strip()
             img_url = ""
-            if media and isinstance(media, list):
-                img_url = (media[0].get("source_url") or "").strip()
-            if title and link and img_url:
+            enclosure = item.find("enclosure")
+            if enclosure is not None and (enclosure.attrib.get("type", "").startswith("image/")):
+                img_url = (enclosure.attrib.get("url") or "").strip()
+            if not img_url:
+                media_content = item.find(f"{media_ns}content")
+                if media_content is not None:
+                    img_url = (media_content.attrib.get("url") or "").strip()
+            if not img_url:
+                media_thumb = item.find(f"{media_ns}thumbnail")
+                if media_thumb is not None:
+                    img_url = (media_thumb.attrib.get("url") or "").strip()
+            if title and link:
                 items.append({
                     "title": title,
                     "summary": summary[:320],
                     "url": link,
                     "image_url": img_url,
-                    "published_at": post.get("date", ""),
-                    "source": "Esports.net",
+                    "published_at": (item.findtext("pubDate") or "").strip(),
+                    "source": name,
                 })
-    except Exception as e:
-        logger.warning("Failed to fetch Esports.net feed: %s", e)
+    except Exception as exc:
+        logger.warning("Failed to fetch RSS feed '%s': %s", name, exc)
     return items
 
 
-def fetch_gaming_updates(
+def fetch_news_updates(
+    config: dict[str, Any],
     seen_urls: set[str] | None = None,
-    preferred_keywords: list[str] | None = None,
     require_image: bool = True,
-) -> list[dict]:
-    """
-    Fetches fresh, unseen gaming & esports updates with verified public image URLs.
-    Prioritizes items matching Valorant / competitive gaming / patch notes keywords.
-    """
+) -> list[dict[str, Any]]:
+    """Fetches unseen news items strictly from feeds declared in config['news_feeds']."""
+    feeds = config.get("news_feeds") or []
+    if not feeds:
+        return []
+
     seen = seen_urls or set()
-    keywords = preferred_keywords or DEFAULT_GAMING_PRIORITY_TERMS
+    keywords = config.get("update_keywords") or config.get("trending_keywords") or []
+    spam_terms = [t.lower() for t in (config.get("spam_terms") or []) if t]
 
-    candidates = []
-    candidates.extend(_fetch_beebom_posts({
-        "categories": 1209,
-        "per_page": 10,
-        "_fields": "id,date,title,link,jetpack_featured_media_url,excerpt",
-    }))
-    for q in ("avengers doomsday", "gta 6", "dune part 3", "valorant"):
-        candidates.extend(_fetch_beebom_posts({
-            "search": q,
-            "orderby": "date",
-            "order": "desc",
-            "per_page": 3,
-            "_fields": "id,date,title,link,jetpack_featured_media_url,excerpt",
-        }))
-    candidates.extend(_fetch_esports_net_posts())
+    candidates: list[dict[str, Any]] = []
+    for feed in feeds:
+        if not isinstance(feed, dict) or not feed.get("url"):
+            continue
+        ftype = str(feed.get("type") or "rss").lower()
+        name = str(feed.get("name") or "News")
+        url = str(feed["url"])
+        if ftype == "wp_rest":
+            candidates.extend(_fetch_wp_rest_posts(url, name=name, params=feed.get("params")))
+            for sq in (feed.get("search_queries") or []):
+                q_params = {
+                    "search": sq,
+                    "orderby": "date",
+                    "order": "desc",
+                    "per_page": 3,
+                    "_fields": "id,date,title,link,jetpack_featured_media_url,excerpt",
+                }
+                candidates.extend(_fetch_wp_rest_posts(url, name=name, params=q_params))
+        else:
+            candidates.extend(_fetch_rss_posts(url, name=name))
 
-    unique_candidates = []
-    seen_in_batch = set()
+    unique: list[dict[str, Any]] = []
+    seen_batch: set[str] = set()
     for item in candidates:
         url = item.get("url")
-        if not url or url in seen or url in seen_in_batch:
+        if not url or url in seen or url in seen_batch:
             continue
-        seen_in_batch.add(url)
+        title_low = (item.get("title") or "").lower()
+        if spam_terms and any(term in title_low for term in spam_terms):
+            continue
+        if require_image and not item.get("image_url"):
+            continue
+        seen_batch.add(url)
         item["relevance_score"] = _score_relevance(item["title"], item["summary"], keywords)
-        unique_candidates.append(item)
+        unique.append(item)
 
-    unique_candidates.sort(key=lambda x: x["relevance_score"], reverse=True)
+    unique.sort(key=lambda x: x["relevance_score"], reverse=True)
 
-    verified = []
-    for item in unique_candidates:
+    verified: list[dict[str, Any]] = []
+    for item in unique:
         if require_image and not _is_valid_public_image(item["image_url"]):
-            logger.info("Skipping update with unreachable image: %s", item["image_url"])
             continue
         verified.append(item)
         if len(verified) >= 5:
             break
 
-    logger.info("Fetched %d verified unseen gaming updates.", len(verified))
+    logger.info("Fetched %d verified unseen news updates.", len(verified))
     return verified
 
 
 def fetch_search_trends(queries: list[str]) -> list[str]:
-    """Discovers autocomplete search queries and trending variations."""
-    trends = []
-    selected_queries = random.sample(queries, min(3, len(queries)))
-
-    for q in selected_queries:
+    if not queries:
+        return []
+    trends: list[str] = []
+    selected = random.sample(queries, min(3, len(queries)))
+    for q in selected:
         try:
             url = f"https://suggestqueries.google.com/complete/search?client=chrome&q={urllib.parse.quote(q)}"
             res = requests.get(url, headers=HEADERS, timeout=5)
             data = json.loads(res.text)
             if len(data) > 1 and isinstance(data[1], list):
-                clean = [
+                trends.extend(
                     item for item in data[1]
                     if isinstance(item, str) and not item.startswith("http") and len(item) > 3
-                ]
-                trends.extend(clean[:4])
-        except Exception as e:
-            logger.warning("Error fetching search trends for '%s': %s", q, e)
-
-    return list(dict.fromkeys(trends))
+                )
+        except Exception as exc:
+            logger.warning("Autocomplete trend lookup failed for '%s': %s", q, exc)
+    return list(dict.fromkeys(trends))[:12]
 
 
-def fetch_google_trends(geos: tuple[str, ...] = ("US", "IN")) -> list[dict]:
-    """Fetches real-time Google Trends daily viral topics and picture URLs via RSS."""
-    items = []
+def fetch_google_trends(geos: list[str] | tuple[str, ...] = ("US",)) -> list[dict[str, str]]:
+    items: list[dict[str, str]] = []
     ht_ns = "{https://trends.google.com/trending/rss}"
     for geo in geos:
         try:
@@ -226,53 +230,63 @@ def fetch_google_trends(geos: tuple[str, ...] = ("US", "IN")) -> list[dict]:
                 pic = (item.findtext(f"{ht_ns}picture") or "").strip()
                 if title:
                     items.append({"title": title, "image_url": pic, "geo": geo})
-        except Exception as e:
-            logger.warning("Failed to fetch Google Trends RSS (%s): %s", geo, e)
+        except Exception as exc:
+            logger.warning("Google Trends RSS failed (%s): %s", geo, exc)
     return items
 
 
-def find_topic_image(query: str, seen_images: set[str] | None = None) -> str | None:
-    """Finds a fresh, unseen verified public HTTPS image URL for a hot topic."""
+def find_topic_image(
+    query: str,
+    config: dict[str, Any] | None = None,
+    seen_images: set[str] | None = None,
+) -> str | None:
+    """Finds a fresh public HTTPS image using configured WP search feeds + Wikipedia fallback."""
     if not query:
         return None
     seen = seen_images or set()
-    candidates = []
+    candidates: list[str] = []
 
-    # 1. Try Beebom WP search (fetch up to 10 so we don't repeat the same top image)
-    posts = _fetch_beebom_posts({
-        "search": query,
-        "orderby": "date",
-        "order": "desc",
-        "per_page": 10,
-        "_fields": "id,date,title,link,jetpack_featured_media_url,excerpt",
-    })
-    for post in posts:
-        img = post.get("image_url")
-        if img and img not in seen:
-            candidates.append(img)
+    for feed_url in ((config or {}).get("image_search_feeds") or []):
+        posts = _fetch_wp_rest_posts(
+            feed_url,
+            name="ImageSearch",
+            params={
+                "search": query,
+                "orderby": "date",
+                "order": "desc",
+                "per_page": 10,
+                "_fields": "id,date,title,link,jetpack_featured_media_url,excerpt",
+            },
+        )
+        for post in posts:
+            img = post.get("image_url")
+            if img and img not in seen:
+                candidates.append(img)
 
-    # 2. Try Wikipedia search + pageimages thumbnail (reliable public Wikimedia URLs)
     try:
-        api = "https://en.wikipedia.org/w/api.php"
-        params = {
-            "action": "query",
-            "generator": "search",
-            "gsrsearch": query,
-            "gsrlimit": 6,
-            "prop": "pageimages",
-            "piprop": "thumbnail",
-            "pithumbsize": 1000,
-            "format": "json",
-        }
-        res = requests.get(api, params=params, headers=HEADERS, timeout=10)
+        res = requests.get(
+            "https://en.wikipedia.org/w/api.php",
+            params={
+                "action": "query",
+                "generator": "search",
+                "gsrsearch": query,
+                "gsrlimit": 6,
+                "prop": "pageimages",
+                "piprop": "thumbnail",
+                "pithumbsize": 1000,
+                "format": "json",
+            },
+            headers=HEADERS,
+            timeout=10,
+        )
         if res.ok:
             pages = (res.json().get("query") or {}).get("pages") or {}
             for page in pages.values():
                 src = (page.get("thumbnail") or {}).get("source", "")
                 if src and src not in seen:
                     candidates.append(src)
-    except Exception as e:
-        logger.warning("Wikipedia image lookup failed for '%s': %s", query, e)
+    except Exception as exc:
+        logger.warning("Wikipedia image lookup failed for '%s': %s", query, exc)
 
     random.shuffle(candidates)
     for img in candidates:
@@ -281,48 +295,24 @@ def find_topic_image(query: str, seen_images: set[str] | None = None) -> str | N
     return None
 
 
-def get_trending_research(config: dict) -> dict:
-    """
-    Research orchestrator for Threads posts.
-    Combines live Google Trends RSS, autocomplete search trends, and gaming/pop-culture headlines.
-    """
-    niche_keywords = config.get(
-        "trending_keywords",
-        [
-            "avengers doomsday",
-            "gta 6",
-            "dune part 3",
-            "valorant meta",
-            "christmas gaming",
-            "new year 2027",
-        ],
-    )
+def get_trending_research(config: dict[str, Any]) -> dict[str, Any]:
+    """Combines configured keyword autocomplete, Google Trends RSS, and feed headlines."""
+    keywords = config.get("trending_keywords") or []
+    search_trends = fetch_search_trends(keywords) if keywords else []
 
-    google_trends = fetch_google_trends(("US", "IN"))
-    google_titles = [t["title"] for t in google_trends[:8]]
-    search_trends = fetch_search_trends(niche_keywords)
-    gaming_news = fetch_gaming_updates(require_image=False)
-    headlines = [item["title"] for item in gaming_news[:4]]
+    gtrends: list[dict[str, str]] = []
+    if config.get("use_google_trends", True):
+        geos = config.get("google_trends_geos") or ["US"]
+        gtrends = fetch_google_trends(geos)
 
-    highlights = []
-    if google_titles:
-        highlights.append(f"Live Google Trends right now: {', '.join(google_titles)}")
+    lines: list[str] = []
+    if gtrends:
+        lines.append("Google Trends today: " + ", ".join(g["title"] for g in gtrends[:6]))
     if search_trends:
-        highlights.append(f"Hot search queries: {', '.join(search_trends[:5])}")
-    if headlines:
-        highlights.append(f"Latest gaming/entertainment news: {' | '.join(headlines)}")
-
-    prompt_summary = "\n".join(f"- {h}" for h in highlights)
-    logger.info(
-        "Researched %d Google Trends, %d search trends, and %d headlines.",
-        len(google_titles),
-        len(search_trends),
-        len(headlines),
-    )
+        lines.append("Trending searches in niche: " + ", ".join(search_trends[:6]))
 
     return {
-        "google_trends": google_trends,
+        "google_trends": gtrends,
         "search_trends": search_trends,
-        "gaming_headlines": headlines,
-        "prompt_summary": prompt_summary,
+        "prompt_summary": "\n".join(lines),
     }

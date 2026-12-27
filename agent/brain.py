@@ -1,13 +1,16 @@
 """
 agent/brain.py
-AI reasoning engine powered by the official google-genai SDK.
-Generates authentic, short, punchy, high-engagement Threads posts incorporating
-live search trends & gaming headlines, gaming update reactions, and smart peer replies.
+100% generic Gemini reasoning engine for Meta Threads.
+All niche voice, examples, instructions, and styles are loaded dynamically from config.
 """
+from __future__ import annotations
+
 import logging
 import os
 import random
 import re
+from typing import Any
+
 from google import genai
 from google.genai import types
 
@@ -17,27 +20,25 @@ logger = logging.getLogger(__name__)
 
 STYLE_DESCRIPTIONS = {
     "VIRAL_QUESTION": (
-        "Ask a super short, fun, interactive question that invites fans to share their pick or story "
-        "(e.g. 'drop your rank and main agent...', 'which MCU villain actually had a point?')."
+        "Ask a super short, fun, interactive question that invites followers to share their pick or story."
     ),
     "HOT_TAKE": (
-        "Share a witty, playful, relatable 1-line take about gaming, anime, or movies that sparks friendly debate without sounding toxic or like rage-bait."
+        "Share a witty, sharp 1-line take relevant to the niche that sparks friendly debate without sounding toxic."
     ),
     "RELATABLE_MOMENT": (
-        "A hilarious, painful, or relatable 1-2 line observation about competitive gaming, anime, or movie hype that everyone relates to."
+        "Share a relatable 1-2 line observation that the target audience immediately nods along with."
     ),
     "UNPOPULAR_OPINION": (
-        "A fun, lighthearted 'unpopular opinion:' take on a game, character, or movie that sparks friendly discussion without insulting fans."
+        "Share a lighthearted 'unpopular opinion:' take that sparks friendly discussion."
     ),
 }
 
 INCOMPLETE_TRAILERS = {
-    "and", "or", "but", "with", "the", "a", "an", "zero", "my", "to", "in", "of", "for", "on", "at", "if", "then"
+    "and", "or", "but", "with", "the", "a", "an", "my", "to", "in", "of", "for", "on", "at", "if", "then",
 }
 
 
 def _clean_generated_text(text: str) -> str:
-    """Strips surrounding quotes, AI preambles, and unwanted whitespace from generated text."""
     text = text.strip()
     text = re.sub(
         r"^(?:(?:Draft|Post|Threads Post|Here is(?: a| the)? post|Status update)[\s:*_*-]*)+",
@@ -53,18 +54,14 @@ def _clean_generated_text(text: str) -> str:
 
 
 def _is_valid_complete_post(text: str, max_len: int = 220) -> bool:
-    """Validates that a post is complete, punchy (not an essay), and doesn't trail off."""
-    if len(text) < 30 or len(text) > max_len:
+    if len(text) < 25 or len(text) > max_len:
         return False
-
     words = text.split()
     if len(words) < 5:
         return False
-
     last_word = words[-1].lower().strip(".,!?:;\"'()#")
     if last_word in INCOMPLETE_TRAILERS:
         return False
-
     return True
 
 
@@ -76,25 +73,25 @@ def _get_genai_client() -> genai.Client:
 
 
 def _build_gen_config(model_name: str, temperature: float, max_output_tokens: int) -> types.GenerateContentConfig:
-    """Builds GenerateContentConfig, omitting thinking_budget for models that reject it."""
-    kwargs = {"temperature": temperature, "max_output_tokens": max_output_tokens}
+    kwargs: dict[str, Any] = {"temperature": temperature, "max_output_tokens": max_output_tokens}
     if "3.5" not in model_name:
         kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
     return types.GenerateContentConfig(**kwargs)
 
 
-def _run_post_generation(prompt: str, config: dict, label: str, max_len: int = 220) -> str:
-    """Shared Gemini generation + validation loop for Threads posts."""
+def _models_to_try(config: dict[str, Any]) -> list[str]:
+    primary = config.get("gemini_model") or os.environ.get("GEMINI_MODEL") or "gemini-3.1-flash-lite"
+    chain = [primary]
+    for fb in ("gemini-3.1-flash-lite", "gemini-3-flash-preview", "gemini-3.5-flash-lite"):
+        if fb not in chain:
+            chain.append(fb)
+    return chain
+
+
+def _run_post_generation(prompt: str, config: dict[str, Any], label: str, max_len: int = 220) -> str:
     client = _get_genai_client()
-    primary_model = config.get("gemini_model", "gemini-3.1-flash-lite")
-
-    models_to_try = [primary_model]
-    for fallback in ["gemini-3.1-flash-lite", "gemini-3-flash-preview", "gemini-3.5-flash-lite"]:
-        if fallback not in models_to_try:
-            models_to_try.append(fallback)
-
     last_text = ""
-    for model_name in models_to_try:
+    for model_name in _models_to_try(config):
         for attempt in range(2):
             try:
                 logger.info("Generating %s with model %s (attempt %d)...", label, model_name, attempt + 1)
@@ -103,52 +100,44 @@ def _run_post_generation(prompt: str, config: dict, label: str, max_len: int = 2
                     contents=prompt,
                     config=_build_gen_config(model_name, temperature=0.9, max_output_tokens=160),
                 )
-
-                raw_text = response.text or ""
-                cleaned = _clean_generated_text(raw_text)
-
+                cleaned = _clean_generated_text(response.text or "")
                 if _is_valid_complete_post(cleaned, max_len=max_len):
-                    logger.info("Generated high-quality %s (%d chars): %s", label, len(cleaned), cleaned)
                     return cleaned
-
                 last_text = cleaned
-                logger.warning("Post candidate did not meet length/completeness checks (%d chars): '%s'.", len(cleaned), cleaned)
-            except Exception as e:
-                logger.warning("Model %s attempt %d encountered error: %s", model_name, attempt + 1, e)
+            except Exception as exc:
+                logger.warning("Model %s attempt %d error: %s", model_name, attempt + 1, exc)
 
-    if last_text and 30 <= len(last_text) <= max_len + 40:
-        logger.info("Fallback: using last generated candidate.")
+    if last_text and 25 <= len(last_text) <= max_len + 40:
         return last_text
+    raise RuntimeError(f"Failed to generate valid {label} across configured Gemini models.")
 
-    raise RuntimeError(f"Failed to generate valid {label} across all available Gemini models.")
 
+def generate_post(config: dict[str, Any], insights_context: str = "", forced_topic: str = "") -> str:
+    niche = config.get("niche", "General Creator")
+    persona = config.get("persona", "An authentic, concise creator.")
+    custom_instructions = config.get("custom_instructions", "Keep posts short (1-2 lines), natural, and engaging.")
+    post_styles = config.get("post_styles") or list(STYLE_DESCRIPTIONS.keys())
+    examples = config.get("style_examples") or []
 
-def generate_post(config: dict, insights_context: str = "", forced_topic: str = "") -> str:
-    """
-    Generates a genuine, short, punchy Threads post (1-2 lines) informed by live
-    gaming/anime trend research.
-    """
-    niche = config.get("niche", "Competitive Gaming, Valorant, and Dark Psychological Anime")
-    persona = config.get("persona", "A witty 20-something competitive gamer and anime enthusiast.")
-    custom_instructions = config.get("custom_instructions", "Keep it short (1-2 lines), witty, and highly engaging with 1-2 emojis.")
-    post_styles = config.get("post_styles", ["VIRAL_QUESTION", "HOT_TAKE", "RELATABLE_MOMENT", "UNPOPULAR_OPINION"])
-
-    selected_style = random.choice(post_styles) if post_styles else "HOT_TAKE"
+    selected_style = random.choice(post_styles)
     style_desc = STYLE_DESCRIPTIONS.get(
         selected_style,
-        "Share a short, punchy thought that sparks instant engagement."
+        "Share a short, punchy thought that sparks instant engagement.",
     )
 
     research_data = get_trending_research(config)
     trending_context = ""
     if forced_topic:
-        trending_context += f"\nMANDATORY HOT TOPIC FOR THIS POST: {forced_topic}\n"
+        trending_context += f"\nMANDATORY TOPIC FOR THIS POST: {forced_topic}\n"
     if research_data.get("prompt_summary"):
-        trending_context += f"""
-LIVE RESEARCH & CURRENT TRENDING TOPICS TODAY:
-{research_data['prompt_summary']}
-* Tip: Riff on the hot topic above for maximum reach and replies.
-"""
+        trending_context += f"\nLIVE TRENDS TODAY:\n{research_data['prompt_summary']}\n"
+
+    examples_block = ""
+    if examples:
+        bullets = "\n".join(f'- "{ex}"' for ex in examples[:8])
+        examples_block = f"\nStyle Reference Examples (match vibe and brevity, do NOT copy):\n{bullets}\n"
+
+    insights_block = f"\nPERFORMANCE INSIGHTS:\n{insights_context}\n" if insights_context else ""
 
     prompt = f"""You are posting a quick, authentic thought on Meta Threads from your phone.
 
@@ -157,81 +146,59 @@ Account Persona:
 
 Niche:
 {niche}
-{trending_context}
-{f"PERFORMANCE INSIGHTS:{chr(10)}{insights_context}{chr(10)}" if insights_context else ""}
+{trending_context}{insights_block}
 Post Style:
 [{selected_style}] {style_desc}
 
 User Guidelines:
 {custom_instructions}
-
-Style Reference Examples (Match this brevity, completeness, and vibe):
-- "drop your rank and your main agent. i'll tell you your biggest red flag 💀"
-- "the urge to queue one more ranked game after losing 3 in a row is an actual mental illness 😭"
-- "unpopular opinion: phantom spray feels 10x more satisfying than a vandal one-tap 🔥"
-- "tell me your favorite anime villain without saying their name, let's see if anyone guesses 🖤"
-- "nothing humbles you faster than getting one-tapped by a player named 'i miss her' 💀"
-- "name one anime death that permanently altered your brain chemistry 😭"
-- "playing competitive games until 3am just to end up on the exact same RR as yesterday 💀"
-- "Thorfinn realizing he has no enemies is still peak fiction 🖤"
-
+{examples_block}
 Strict Generation Rules:
 1. STRICT LENGTH: 1 to 2 lines maximum (between 40 and 150 characters total).
-2. NO LONG PARAGRAPHS OR ESSAYS. Keep it punchy, conversational, and direct.
-3. Include 1 or 2 natural, expressive emojis (e.g. 💀, 😭, 🖤, 🔥).
-4. NO hashtag stuffing. Max 1 subtle hashtag at the end or none at all.
-5. MUST BE A 100% COMPLETE, FINISHED THOUGHT. Never cut off or trail off mid-sentence.
-6. Output ONLY the raw post text. No preamble, no quotes around the text.
+2. No long paragraphs or corporate buzzwords.
+3. No hashtag stuffing (max 1 subtle hashtag or none).
+4. MUST BE A 100% COMPLETE, FINISHED THOUGHT.
+5. Output ONLY the raw post text. No preamble, no quotes around the text.
 """
     return _run_post_generation(prompt, config, f"post ({selected_style})", max_len=170)
 
 
-def generate_gaming_update_post(config: dict, update_item: dict, insights_context: str = "") -> str:
-    """
-    Generates a sharp, punchy Threads caption reacting to a live gaming update
-    to pair with its attached image.
-    """
-    persona = config.get("persona", "A witty 20-something competitive gamer and anime enthusiast.")
-    custom_instructions = config.get("custom_instructions", "Keep it short, witty, and engaging with 1-2 emojis.")
+def generate_update_post(config: dict[str, Any], update_item: dict[str, Any], insights_context: str = "") -> str:
+    niche = config.get("niche", "General Creator")
+    persona = config.get("persona", "An authentic, concise creator.")
+    custom_instructions = config.get("custom_instructions", "Keep it short, natural, and engaging.")
     title = update_item.get("title", "")
     summary = update_item.get("summary", "")
-    source = update_item.get("source", "Gaming News")
+    source = update_item.get("source", "News")
+    insights_block = f"\nPERFORMANCE INSIGHTS:\n{insights_context}\n" if insights_context else ""
 
-    prompt = f"""You are posting a real-time gaming update with an attached image on Meta Threads.
+    prompt = f"""You are posting a timely update with an attached image on Meta Threads.
 
-Account Persona:
-{persona}
-
-User Guidelines:
-{custom_instructions}
-{f"{chr(10)}PERFORMANCE INSIGHTS:{chr(10)}{insights_context}{chr(10)}" if insights_context else ""}
-Gaming Update ({source}):
+Niche: {niche}
+Account Persona: {persona}
+User Guidelines: {custom_instructions}
+{insights_block}
+Update ({source}):
 - Headline: {title}
 - Summary: {summary}
 
 Task:
-Write a punchy 1-2 sentence casual Threads caption reacting to this news (an image is attached automatically).
+Write a punchy 1-2 sentence casual Threads caption reacting to this update (an image is attached automatically).
 Rules:
-1. Summarize the core update cleanly in a real gamer's voice + end with a sharp question or debate hook that makes people reply.
-2. Under 220 characters total. Keep it punchy, natural, lowercase-friendly, and non-robotic.
-3. Do NOT include any URLs, "link in bio", or "read more".
+1. Summarize the core update in the account's natural voice + end with a question or debate hook.
+2. Under 220 characters total.
+3. No URLs, "link in bio", or "read more".
 4. Do NOT start with "Breaking:" or "News alert:".
-5. Include 1 or 2 natural emojis (e.g. 💀, 😭, 🔥, 👀). Max 1 hashtag or none.
-6. MUST BE A 100% COMPLETE, FINISHED THOUGHT. Output ONLY the raw caption text.
+5. Max 1 hashtag or none.
+6. Output ONLY the raw caption text.
 """
-    return _run_post_generation(prompt, config, "gaming update post", max_len=260)
+    return _run_post_generation(prompt, config, "news update post", max_len=260)
 
 
-def generate_reply(post_text: str, author: str, comment_text: str, config: dict) -> str | None:
-    """
-    Evaluates incoming comments using persona and custom_instructions.
-    Returns None if the comment is spam/crypto/self-promo (SKIP),
-    otherwise drafts a casual 1-sentence peer-to-peer reply with emojis.
-    """
+def generate_reply(post_text: str, author: str, comment_text: str, config: dict[str, Any]) -> str | None:
     client = _get_genai_client()
-    primary_model = config.get("gemini_model", "gemini-3.5-flash-lite")
-    persona = config.get("persona", "A witty 20-something competitive gamer and anime enthusiast.")
-    custom_instructions = config.get("custom_instructions", "Keep it short, witty, and engaging with 1-2 emojis.")
+    persona = config.get("persona", "An authentic, concise creator.")
+    custom_instructions = config.get("custom_instructions", "Keep it short and natural.")
 
     prompt = f"""You are managing replies on your Meta Threads account.
 
@@ -246,50 +213,28 @@ Context:
 - User @{author} commented: "{comment_text}"
 
 Decision Task:
-1. SPAM / HATE / TROLL / SELF-PROMO FILTER:
-   If the comment is spam, crypto/trading solicitation, bot follow-bait, adult promo,
-   hateful/toxic, insulting, mocking, or baiting an argument, output ONLY: SKIP
-
-2. CASUAL PEER REPLY:
-   If it is a genuine, friendly, or funny human comment:
-   - Draft a natural, chill, friendly 1-sentence peer-to-peer reply with 1 tasteful emoji (e.g. 💀, 🖤, 😭, 🔥).
-   - STRICT CONSTRAINT: Maximum 15 words total.
-   - Do NOT include @mentions or greetings like "Hey @{author}".
-   - Do NOT wrap in quotes.
-   - Output ONLY the reply sentence.
+1. If the comment is spam, crypto/trading promo, bot follow-bait, adult promo, hateful, or troll bait, output ONLY: SKIP
+2. Otherwise, draft a natural 1-sentence peer-to-peer reply:
+   - Maximum 15 words total.
+   - No @mentions or robotic greetings like "Hey @{author}".
+   - No quotes around the reply.
+   - Output ONLY the reply text.
 """
-
-    models_to_try = [primary_model]
-    for fallback in ["gemini-3.1-flash-lite", "gemini-3-flash-preview", "gemini-3.5-flash-lite"]:
-        if fallback not in models_to_try:
-            models_to_try.append(fallback)
-
-    for model_name in models_to_try:
+    for model_name in _models_to_try(config):
         for attempt in range(2):
             try:
-                logger.info("Evaluating comment by @%s (model: %s, attempt %d)...", author, model_name, attempt + 1)
                 response = client.models.generate_content(
                     model=model_name,
                     contents=prompt,
                     config=_build_gen_config(model_name, temperature=0.8, max_output_tokens=60),
                 )
-
-                raw_text = (response.text or "").strip()
-                cleaned = _clean_generated_text(raw_text)
-
+                cleaned = _clean_generated_text(response.text or "")
                 if cleaned.upper() == "SKIP" or cleaned.upper().startswith("SKIP"):
-                    logger.info("Comment by @%s flagged as SKIP (spam/irrelevant/promo).", author)
                     return ""
-
                 words = cleaned.split()
                 if len(words) > 15:
                     cleaned = " ".join(words[:15])
-
-                logger.info("Generated reply to @%s: %s", author, cleaned)
                 return cleaned
-
-            except Exception as e:
-                logger.warning("Error evaluating reply with model %s (attempt %d): %s", model_name, attempt + 1, e)
-
-    logger.error("Failed to evaluate reply after retries; leaving comment unprocessed for next scan.")
+            except Exception as exc:
+                logger.warning("Reply model %s attempt %d error: %s", model_name, attempt + 1, exc)
     return None

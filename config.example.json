@@ -1,0 +1,44 @@
+{
+  "niche": "Your niche or community (e.g. indie software, coffee culture, fitness, film)",
+  "persona": "Describe your account voice, personality, and perspective in 1-2 sentences.",
+  "custom_instructions": "Keep posts short (1-2 lines, 50-150 characters), natural, and conversational. Max 1 hashtag or none.",
+  "style_examples": [
+    "unpopular opinion: shipping something small today beats planning the perfect launch for 6 months",
+    "what is one habit that quietly changed your entire week?"
+  ],
+  "post_styles": [
+    "VIRAL_QUESTION",
+    "HOT_TAKE",
+    "RELATABLE_MOMENT",
+    "UNPOPULAR_OPINION"
+  ],
+  "daily_spotlight_topic": "",
+  "daily_spotlight_queries": [],
+  "hot_topics": [
+    "your core topic 1",
+    "your core topic 2"
+  ],
+  "trending_keywords": [
+    "keyword 1",
+    "keyword 2"
+  ],
+  "update_keywords": [
+    "keyword 1",
+    "keyword 2"
+  ],
+  "spam_terms": [
+    "giveaway",
+    "crypto promo"
+  ],
+  "news_feeds": [],
+  "image_search_feeds": [],
+  "google_trends_geos": ["US"],
+  "use_google_trends": true,
+  "prefer_news_updates": false,
+  "news_update_probability": 0.4,
+  "use_topic_images": true,
+  "post_interval_hours": 3.75,
+  "auto_reply_enabled": true,
+  "max_threads_to_scan": 3,
+  "gemini_model": "gemini-3.1-flash-lite"
+}

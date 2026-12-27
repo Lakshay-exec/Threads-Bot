@@ -1,108 +1,241 @@
 """
 agent/storage.py
-Persistent storage for agent configuration and execution state.
-Guarantees clean UTF-8 without BOM and strictly strips private tokens before saving to disk.
+Generic persistent storage supporting Vercel Blob (serverless production)
+and local JSON files (development).
+
+Stores both runtime config and execution state privately in Vercel Blob when
+BLOB_READ_WRITE_TOKEN is set — so GitHub stays 100% code-only with zero
+personal niche data or tokens committed to Git.
 """
+from __future__ import annotations
+
 import json
 import logging
 import os
+from typing import Any
+
+import requests
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_CONFIG = {
-    "niche": "Competitive Gaming, Valorant, and Dark Psychological Anime",
-    "persona": "A 20-something competitive gamer and anime enthusiast.",
-    "custom_instructions": "Keep it authentic, punchy, and engaging.",
-    "post_styles": ["VIRAL_QUESTION", "HOT_TAKE", "RELATABLE_MOMENT", "UNPOPULAR_OPINION"],
-    "trending_keywords": [
-        "valorant patch",
-        "valorant meta",
-        "psychological anime",
-        "anime seasonal review",
-        "game awards 2026",
-        "gaming setup",
-        "tactical shooter",
+_BLOB_API_BASE = "https://blob.vercel-storage.com"
+_BLOB_API_VERSION = "7"
+
+DEFAULT_CONFIG: dict[str, Any] = {
+    "niche": "General Creator",
+    "persona": "An authentic, concise creator sharing genuine thoughts and questions on Threads.",
+    "custom_instructions": (
+        "Keep posts short (1-2 lines, 50-150 characters), natural, and conversational. "
+        "Max 1 hashtag or none at all."
+    ),
+    "style_examples": [],
+    "post_styles": [
+        "VIRAL_QUESTION",
+        "HOT_TAKE",
+        "RELATABLE_MOMENT",
+        "UNPOPULAR_OPINION",
     ],
-    "gaming_update_keywords": [
-        "valorant",
-        "patch",
-        "buff",
-        "nerf",
-        "update",
-        "riot",
-        "esports",
-        "cs2",
-        "gta",
-        "fortnite",
-        "fps",
-        "anime",
-        "steam",
-    ],
-    "prefer_gaming_updates": True,
+    "daily_spotlight_topic": "",
+    "daily_spotlight_queries": [],
+    "hot_topics": [],
+    "trending_keywords": [],
+    "update_keywords": [],
+    "spam_terms": [],
+    "news_feeds": [],
+    "image_search_feeds": [],
+    "google_trends_geos": ["US"],
+    "use_google_trends": True,
+    "prefer_news_updates": False,
+    "news_update_probability": 0.4,
+    "use_topic_images": True,
     "post_interval_hours": 3.75,
     "auto_reply_enabled": True,
     "max_threads_to_scan": 3,
-    "gemini_model": "gemini-3-flash-preview",
+    "gemini_model": "gemini-3.1-flash-lite",
 }
 
-DEFAULT_STATE = {
+DEFAULT_STATE: dict[str, Any] = {
+    "active_threads_token": "",
     "replied_comment_ids": [],
     "posted_news_urls": [],
+    "posted_image_urls": [],
     "last_post_id": None,
     "last_post_at": None,
+    "last_spotlight_date": None,
 }
 
 
-def load_config(path: str = "config.json") -> dict:
-    """Loads configuration with fallback to defaults."""
-    if not os.path.exists(path):
-        logger.warning("Config file %s not found. Using defaults.", path)
-        return DEFAULT_CONFIG.copy()
+def _blob_token() -> str:
+    return os.environ.get("BLOB_READ_WRITE_TOKEN", "").strip()
+
+
+def _blob_state_key() -> str:
+    return (os.environ.get("BLOB_STATE_KEY") or "threads/state.json").strip().lstrip("/")
+
+
+def _blob_config_key() -> str:
+    return (os.environ.get("BLOB_CONFIG_KEY") or "threads/config.json").strip().lstrip("/")
+
+
+def using_blob() -> bool:
+    return bool(_blob_token())
+
+
+def _blob_headers() -> dict[str, str]:
+    return {
+        "Authorization": f"Bearer {_blob_token()}",
+        "x-api-version": _BLOB_API_VERSION,
+    }
+
+
+def _blob_get_json(pathname: str) -> dict[str, Any] | None:
     try:
-        with open(path, "r", encoding="utf-8") as f:
-            return json.load(f)
-    except Exception as e:
-        logger.error("Error reading %s: %s", path, e)
-        return DEFAULT_CONFIG.copy()
+        list_res = requests.get(
+            _BLOB_API_BASE,
+            headers=_blob_headers(),
+            params={"prefix": pathname, "limit": 5},
+            timeout=15,
+        )
+        if not list_res.ok:
+            logger.warning("Vercel Blob list failed for '%s': HTTP %s", pathname, list_res.status_code)
+            return None
+        blobs = list_res.json().get("blobs") or []
+        exact = next((b for b in blobs if b.get("pathname") == pathname), None)
+        if not exact or not exact.get("url"):
+            return None
+        dl = requests.get(exact["url"], timeout=15)
+        if not dl.ok:
+            return None
+        data = dl.json()
+        return data if isinstance(data, dict) else None
+    except Exception as exc:
+        logger.warning("Vercel Blob read failed for '%s': %s", pathname, exc)
+        return None
 
 
-def load_state(path: str = "state.json") -> dict:
-    """Loads persistent state with fallback to defaults."""
+def _blob_put_json(pathname: str, payload: dict[str, Any]) -> str:
+    body = (json.dumps(payload, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+    res = requests.put(
+        f"{_BLOB_API_BASE}/{pathname}",
+        headers={
+            **_blob_headers(),
+            "x-content-type": "application/json; charset=utf-8",
+            "x-add-random-suffix": "0",
+            "x-allow-overwrite": "1",
+        },
+        data=body,
+        timeout=20,
+    )
+    if not res.ok:
+        raise RuntimeError(f"Vercel Blob put '{pathname}' failed (HTTP {res.status_code}): {res.text[:250]}")
+    return str(res.json().get("url") or "")
+
+
+def _merge_defaults(data: dict[str, Any], defaults: dict[str, Any]) -> dict[str, Any]:
+    merged = defaults.copy()
+    merged.update(data)
+    return merged
+
+
+def _sanitize_state(state: dict[str, Any], strip_tokens: bool) -> dict[str, Any]:
+    clean = dict(state)
+    if strip_tokens:
+        clean.pop("active_threads_token", None)
+        clean.pop("active_ig_token", None)
+    if isinstance(clean.get("replied_comment_ids"), list):
+        clean["replied_comment_ids"] = clean["replied_comment_ids"][-500:]
+    if isinstance(clean.get("posted_news_urls"), list):
+        clean["posted_news_urls"] = clean["posted_news_urls"][-150:]
+    if isinstance(clean.get("posted_image_urls"), list):
+        clean["posted_image_urls"] = clean["posted_image_urls"][-150:]
+    return clean
+
+
+def load_config(path: str = "config.json") -> dict[str, Any]:
+    """Loads config from Vercel Blob first, then local file, then neutral defaults."""
+    if using_blob():
+        remote = _blob_get_json(_blob_config_key())
+        if remote is not None:
+            return _merge_defaults(remote, DEFAULT_CONFIG)
+        logger.info("No remote config found in Blob at '%s'; checking local file.", _blob_config_key())
+
+    if os.path.exists(path):
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                if isinstance(data, dict):
+                    return _merge_defaults(data, DEFAULT_CONFIG)
+        except Exception as exc:
+            logger.error("Error reading %s: %s", path, exc)
+
+    env_model = os.environ.get("GEMINI_MODEL", "").strip()
+    cfg = DEFAULT_CONFIG.copy()
+    if env_model:
+        cfg["gemini_model"] = env_model
+    return cfg
+
+
+def save_config(config: dict[str, Any], path: str = "config.json") -> None:
+    """Persists config to Vercel Blob (production) or local file (dev)."""
+    merged = _merge_defaults(config, DEFAULT_CONFIG)
+    if using_blob():
+        _blob_put_json(_blob_config_key(), merged)
+        logger.info("Saved config to Vercel Blob at '%s'.", _blob_config_key())
+        return
+
+    tmp = f"{path}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(merged, f, indent=2, ensure_ascii=False)
+        f.write("\n")
+    os.replace(tmp, path)
+    logger.info("Saved config to local file %s.", path)
+
+
+def load_state(path: str = "state.json") -> dict[str, Any]:
+    """Loads execution state from Vercel Blob (production) or local file (dev)."""
+    if using_blob():
+        remote = _blob_get_json(_blob_state_key())
+        if remote is not None:
+            return _merge_defaults(remote, DEFAULT_STATE)
+        logger.info("No remote state found in Blob at '%s'; initializing empty state.", _blob_state_key())
+        return DEFAULT_STATE.copy()
+
     if not os.path.exists(path):
-        logger.info("State file %s not found. Initializing empty state.", path)
         return DEFAULT_STATE.copy()
     try:
         with open(path, "r", encoding="utf-8") as f:
             data = json.load(f)
-            for key, default_val in DEFAULT_STATE.items():
-                if key not in data:
-                    data[key] = default_val
-            return data
-    except Exception as e:
-        logger.error("Error reading %s: %s", path, e)
-        return DEFAULT_STATE.copy()
+            if isinstance(data, dict):
+                return _merge_defaults(data, DEFAULT_STATE)
+    except Exception as exc:
+        logger.error("Error reading %s: %s", path, exc)
+    return DEFAULT_STATE.copy()
 
 
-def save_state(state: dict, path: str = "state.json") -> None:
-    """Saves state atomically and strips all private tokens."""
-    sanitized = state.copy()
-    sanitized.pop("active_threads_token", None)
-    sanitized.pop("active_ig_token", None)
+def save_state(state: dict[str, Any], path: str = "state.json") -> None:
+    """
+    Saves state atomically.
+    - On Vercel Blob: keeps active_threads_token privately so 60-day token
+      auto-refresh persists across serverless runs.
+    - On local disk: strictly strips all private tokens so Git stays clean.
+    """
+    if using_blob():
+        _blob_put_json(_blob_state_key(), _sanitize_state(state, strip_tokens=False))
+        logger.info("Saved state to Vercel Blob at '%s'.", _blob_state_key())
+        return
 
-    temp_path = f"{path}.tmp"
+    sanitized = _sanitize_state(state, strip_tokens=True)
+    tmp = f"{path}.tmp"
     try:
-        with open(temp_path, "w", encoding="utf-8") as f:
+        with open(tmp, "w", encoding="utf-8") as f:
             json.dump(sanitized, f, indent=2, ensure_ascii=False)
             f.write("\n")
-        if os.path.exists(path):
-            os.replace(temp_path, path)
-        else:
-            os.rename(temp_path, path)
-        logger.info("Saved sanitized state to %s (zero private tokens exposed).", path)
-    except Exception as e:
-        logger.error("Failed to save state to %s: %s", path, e)
-        if os.path.exists(temp_path):
+        os.replace(tmp, path)
+        logger.info("Saved sanitized state to %s (tokens stripped).", path)
+    except Exception as exc:
+        logger.error("Failed to save state to %s: %s", path, exc)
+        if os.path.exists(tmp):
             try:
-                os.remove(temp_path)
+                os.remove(tmp)
             except OSError:
                 pass
