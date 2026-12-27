@@ -121,7 +121,8 @@ def _blob_put_json(pathname: str, payload: dict[str, Any]) -> str:
     if access not in {"private", "public"}:
         access = "private"
     res = requests.put(
-        f"{_BLOB_API_BASE}/{pathname}",
+        _BLOB_API_BASE,
+        params={"pathname": pathname},
         headers={
             **_blob_headers(),
             "x-content-type": "application/json; charset=utf-8",
@@ -135,7 +136,8 @@ def _blob_put_json(pathname: str, payload: dict[str, Any]) -> str:
     )
     if not res.ok and "public store" in res.text.lower() and access == "private":
         res = requests.put(
-            f"{_BLOB_API_BASE}/{pathname}",
+            _BLOB_API_BASE,
+            params={"pathname": pathname},
             headers={
                 **_blob_headers(),
                 "x-content-type": "application/json; charset=utf-8",
