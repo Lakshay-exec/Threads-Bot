@@ -92,7 +92,10 @@ def update_config(
     _authorize(authorization)
     if not isinstance(payload, dict) or not payload:
         raise HTTPException(status_code=400, detail="JSON object config payload required.")
-    save_config(payload)
+    try:
+        save_config(payload)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
     return {"status": "saved", "storage": "vercel_blob" if using_blob() else "local_file", "config": load_config()}
 
 
@@ -118,5 +121,8 @@ def seed_state(
     current = load_state()
     if current.get("active_threads_token") and not payload.get("active_threads_token"):
         payload["active_threads_token"] = current["active_threads_token"]
-    save_state(payload)
+    try:
+        save_state(payload)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
     return {"status": "saved", "storage": "vercel_blob" if using_blob() else "local_file"}
