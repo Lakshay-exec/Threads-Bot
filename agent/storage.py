@@ -19,7 +19,7 @@ import requests
 logger = logging.getLogger(__name__)
 
 _BLOB_API_BASE = "https://blob.vercel-storage.com"
-_BLOB_API_VERSION = "7"
+_BLOB_API_VERSION = "12"
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "niche": "General Creator",
@@ -117,6 +117,9 @@ def _blob_get_json(pathname: str) -> dict[str, Any] | None:
 
 def _blob_put_json(pathname: str, payload: dict[str, Any]) -> str:
     body = (json.dumps(payload, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+    access = (os.environ.get("BLOB_ACCESS") or "private").strip().lower()
+    if access not in {"private", "public"}:
+        access = "private"
     res = requests.put(
         f"{_BLOB_API_BASE}/{pathname}",
         headers={
@@ -124,10 +127,24 @@ def _blob_put_json(pathname: str, payload: dict[str, Any]) -> str:
             "x-content-type": "application/json; charset=utf-8",
             "x-add-random-suffix": "0",
             "x-allow-overwrite": "1",
+            "x-vercel-blob-access": access,
         },
         data=body,
         timeout=20,
     )
+    if not res.ok and "public store" in res.text.lower() and access == "private":
+        res = requests.put(
+            f"{_BLOB_API_BASE}/{pathname}",
+            headers={
+                **_blob_headers(),
+                "x-content-type": "application/json; charset=utf-8",
+                "x-add-random-suffix": "0",
+                "x-allow-overwrite": "1",
+                "x-vercel-blob-access": "public",
+            },
+            data=body,
+            timeout=20,
+        )
     if not res.ok:
         raise RuntimeError(f"Vercel Blob put '{pathname}' failed (HTTP {res.status_code}): {res.text[:250]}")
     return str(res.json().get("url") or "")
